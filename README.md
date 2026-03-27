@@ -1,33 +1,23 @@
-# qase-migration-tool
+# Zephyr Enterprise → Qase migration
 
-This tool helps you to migrate your test cases from various test management tools to Qase. It's written in Python 3.11 and uses [Qase API](https://qase.io/api/v1/) to migrate the following data:
+Python tool to migrate test data from **Zephyr Enterprise** into **Qase** using the [Qase API](https://qase.io/api/v1/) and Zephyr Enterprise REST API.
 
-- Test cases
-- Test runs
-- Test configurations
-- Test suites
-- Test attachments
+Migrated entities depend on what the Zephyr API exposes and what this project implements (projects, users, suites, cases, milestones, configurations, shared steps, custom fields, etc.). See [docs/zephyr_enterprise.md](docs/zephyr_enterprise.md) for configuration.
 
-The set of data that can be migrated depends on the test management tool used. For more information, refer to the documentation for each tool.
-
-## How to use
-
-### 1. Install dependencies
+## Setup
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Configure
-
-Follow the instructions for your chosen test management tool to configure the connection details:
-
-- [TestRail](docs/testrail.md)
-- [TestIt](docs/testit.md)
-- [Zephyr Enterprise](docs/zephyr_enterprise.md)
-
-### 3. Run
+Copy `examples/zephyr_enterprise.config.json`, fill in Qase and Zephyr credentials, then run:
 
 ```bash
-python start.py
+python start.py path/to/your.config.json
 ```
+
+If no path is given, the tool uses `QASE_CONFIG_FILE`, `MIGRATION_CONFIG`, or `./config.json`. If the file is missing, an interactive Zephyr + Qase wizard runs and writes `config.json`.
+
+## Documentation
+
+- [Zephyr Enterprise configuration](docs/zephyr_enterprise.md)

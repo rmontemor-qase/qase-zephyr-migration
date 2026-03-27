@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+from qaseio.models import CustomFieldCreateValueInner
+
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings, ConfigManager as Config, Pools
 
@@ -52,8 +54,6 @@ class Fields:
         self.logger.log(f'[Fields] Found {str(total)} custom fields')
 
         fields_to_import = self._get_fields_to_import(zephyr_custom_fields)
-
-        return self.mappings
 
         i = 0
         self.logger.print_status('Importing custom fields', i, total)
@@ -126,7 +126,7 @@ class Fields:
                 for key, value in values.items():
                     data['value'].append(
                         CustomFieldCreateValueInner(
-                            id=int(key)+1,  # hack as in testrail ids can start from 0
+                            id=int(key)+1,  # Zephyr option keys may start at 0
                             title=value,
                         ),
                     )
@@ -134,60 +134,3 @@ class Fields:
             else:
                 self.logger.log('Error creating custom field: ' + field['label'] + '. No options found', 'warning')
         return data
-
-    async def _create_types_map(self):
-        self.logger.log('[Fields] Creating types map')
-
-        tr_types = await self.pools.source(self.testrail.get_case_types)
-        qase_types = []
-
-        for field in self.system_fields:
-            if field['slug'] == 'type':
-                for option in field['options']:
-                    qase_types.append(option)
-
-        for tr_type in tr_types:
-            self.mappings.types[tr_type['id']] = 1
-            for qase_type in qase_types:
-                if tr_type['name'].lower() == qase_type['title'].lower():
-                    self.mappings.types[tr_type['id']] = int(qase_type['id'])
-        
-        self.logger.log('[Fields] Types map was created')
-
-    async def _create_priorities_map(self):
-        self.logger.log('[Fields] Creating priorities map')
-
-        tr_priorities = await self.pools.source(self.testrail.get_priorities)
-        qase_priorities = []
-
-        for field in self.system_fields:
-            if field['slug'] == 'priority':
-                for option in field['options']:
-                    qase_priorities.append(option)
-
-        for tr_priority in tr_priorities:
-            self.mappings.priorities[tr_priority['id']] = 1
-            for qase_priority in qase_priorities:
-                if tr_priority['name'].lower() == qase_priority['title'].lower():
-                    self.mappings.priorities[tr_priority['id']] = int(qase_priority['id'])
-
-        self.logger.log('[Fields] Priorities map was created')
-
-    def _create_case_statuses_map(self):
-        self.logger.log('[Fields] Creating case statuses map')
-
-        tr_statuses = self.testrail.get_case_statuses()
-        qase_statuses = []
-
-        for field in self.system_fields:
-            if field['slug'] == 'status':
-                for option in field['options']:
-                    qase_statuses.append(option)
-
-        for tr_status in tr_statuses:
-            self.mappings.case_statuses[tr_status['case_status_id']] = 1
-            for qase_status in qase_statuses:
-                if tr_status['name'].lower() == qase_status['slug'].lower():
-                    self.mappings.case_statuses[tr_status['case_status_id']] = qase_status['id']
-
-        self.logger.log('[Fields] Case statuses map was created')

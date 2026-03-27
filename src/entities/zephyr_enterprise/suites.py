@@ -42,7 +42,9 @@ class Suites:
             # Importing project folders
             root_suites = await self.pools.source(self.zephyr.get_root_suites, project['zephyr_id'])
             for suite in root_suites:
-                tg.create_task(self.import_suite(suite['description'], project, suite))
+                tg.create_task(
+                    self.import_suite(suite.get("description") or "", project, suite)
+                )
 
             # Importing folders from the releases
             releases = await self.pools.source(self.zephyr.get_releases, project['zephyr_id'])
@@ -62,19 +64,34 @@ class Suites:
         for suite in release_suites:
             await self.import_suite('', project, suite, parent_id=self.fake_index+release['id'])
 
-    async def import_suite(self, description, project, suite, parent_id = None):
-        await self._create_suite(project['code'], suite['name'], description=description, zephyr_suite_id=suite['id'], parent_id=parent_id)
+    async def import_suite(self, description, project, suite, parent_id=None):
+        await self._create_suite(
+            project["code"],
+            suite["name"],
+            description=description or suite.get("description") or "",
+            zephyr_suite_id=suite["id"],
+            parent_id=parent_id,
+        )
         # Get children
         await self._create_children(project['code'], suite['id'])
 
     async def _create_children(self, project_code, suite_id):
-        # Get hierarchy tree for the suite
+        # Get hierarchy tree for the suite (direct children only — recurse so nested
+        # folders like Authentication/Login/Valid get Qase suites and case import runs).
         children = await self.pools.source(self.zephyr.get_children, suite_id)
-        children.remove(suite_id) # Remove the current suite from the list
+        if suite_id in children:
+            children.remove(suite_id)
         if len(children) > 0:
-            for id in children:
-                child = await self.pools.source(self.zephyr.get_suite, id)
-                await self._create_suite(project_code, child['name'], description=child['description'], zephyr_suite_id=child['id'], parent_id=suite_id)
+            for child_id in children:
+                child = await self.pools.source(self.zephyr.get_suite, child_id)
+                await self._create_suite(
+                    project_code,
+                    child["name"],
+                    description=child.get("description") or "",
+                    zephyr_suite_id=child["id"],
+                    parent_id=suite_id,
+                )
+                await self._create_children(project_code, child_id)
 
     async def _create_suite(
             self, 

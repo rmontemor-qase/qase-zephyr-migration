@@ -1,5 +1,22 @@
 from ...api.zephyr_enterprise import ZephyrEnterpriseApiClient
 
+
+def _unwrap_zephyr_case_list(response) -> list:
+    """Zephyr may return a bare list or an object like ``{"nodes": [...]}``."""
+    if not response:
+        return []
+    if isinstance(response, list):
+        return response
+    if isinstance(response, dict):
+        for key in ("nodes", "data", "testcasenodes", "testCases", "results", "entities", "items"):
+            v = response.get(key)
+            if isinstance(v, list):
+                return v
+        if "testcase" in response:
+            return [response]
+    return []
+
+
 class ZephyrEnterpriseApiRepository:
     def __init__(self, client: ZephyrEnterpriseApiClient):
         self.client = client
@@ -49,8 +66,26 @@ class ZephyrEnterpriseApiRepository:
     def get_suites_by_release(self, release_id: int):
         return self.client.get(f'testcasetree/phases/{release_id}')
     
-    def get_cases_for_suite(self, suite_id: int):
-        return self.client.get(f'testcase/nodes?treeids={suite_id}')
+    def get_cases_for_suite(self, suite_id: int) -> list:
+        raw = self.client.get(f"testcase/nodes?treeids={suite_id}")
+        cases = _unwrap_zephyr_case_list(raw)
+        if cases:
+            return cases
+        offset = 0
+        pagesize = 250
+        merged = []
+        while True:
+            page_raw = self.client.get(
+                f"testcase/tree/{suite_id}?offset={offset}&pagesize={pagesize}"
+            )
+            page = _unwrap_zephyr_case_list(page_raw)
+            if not page:
+                break
+            merged.extend(page)
+            if len(page) < pagesize:
+                break
+            offset += pagesize
+        return merged
     
     def get_suites(self, project_id, offset = 0, limit = 100):
         return
@@ -59,9 +94,6 @@ class ZephyrEnterpriseApiRepository:
         return
     
     def get_shared_steps(self, project_id: int, limit: int = 250, offset: int = 0):
-        return
-    
-    def get_cases(self, project_id: int, suite_id: int = 0, limit: int = 250, offset: int = 0) -> dict:
         return
     
     def get_runs(self, project_id: int, suite_id: int = 0, created_after: int = 0, limit: int = 250, offset: int = 0):
@@ -77,7 +109,8 @@ class ZephyrEnterpriseApiRepository:
         return
     
     def get_attachments_case(self, case_id: int):
-        return
+        # Placeholder until Zephyr per-case attachment API is implemented.
+        return {"attachments": []}
     
     def get_test(self, test_id: int):
         return

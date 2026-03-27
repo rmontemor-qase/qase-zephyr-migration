@@ -4,11 +4,29 @@ import http.client
 from ..exceptions.api import APIError
 
 
+def _normalize_zephyr_base_url(base_url: str) -> str:
+    """Strip UI paths so REST URLs are built correctly.
+
+    Config must resolve to ``{origin}/flex/services/rest/latest/...``.
+    Values like ``https://host/flex/html5/`` would wrongly become
+    ``.../flex/html5/flex/services/...`` — remove ``/flex/html5`` suffix.
+    """
+    u = (base_url or "").strip().rstrip("/")
+    lower = u.lower()
+    for suffix in ("/flex/html5/index.html", "/flex/html5/", "/flex/html5"):
+        if lower.endswith(suffix):
+            u = u[: -len(suffix)].rstrip("/")
+            lower = u.lower()
+            break
+    return u
+
+
 class ZephyrEnterpriseApiClient:
     def __init__(self, base_url, token, logger, max_retries=7, backoff_factor=5):
-        if not base_url.endswith('/'):
-            base_url += '/'
-        self.__url = base_url + 'flex/services/rest/latest/'
+        base_url = _normalize_zephyr_base_url(base_url)
+        if not base_url.endswith("/"):
+            base_url += "/"
+        self.__url = base_url + "flex/services/rest/latest/"
         self.logger = logger
         self.base_url = base_url
 
@@ -43,7 +61,20 @@ class ZephyrEnterpriseApiClient:
                 raise APIError('Max retries reached or server error.')
 
     def process_response(self, response, uri):
+        if not (response.content or b"").strip():
+            raise APIError(
+                f"Empty body from {uri!r} (HTTP {response.status_code}). "
+                "Check zephyr_enterprise.api.host: use the server root only "
+                "(e.g. https://zephyr.example.com), not the /flex/html5 UI URL."
+            )
         try:
             return response.json()
-        except:
-            raise APIError('Failed to parse JSON response')
+        except (ValueError, requests.exceptions.JSONDecodeError) as e:
+            snippet = (response.text or "")[:400].replace("\n", " ")
+            ct = response.headers.get("Content-Type", "?")
+            raise APIError(
+                f"Non-JSON from {uri!r} (HTTP {response.status_code}, {ct}). "
+                f"Body starts with: {snippet!r}. "
+                "Use host = scheme + host with no /flex/html5 path; "
+                "confirm the API token and that the server is reachable."
+            ) from e

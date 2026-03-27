@@ -117,9 +117,11 @@ class Cases:
     async def _get_attachments_for_case(self, case: dict, data: dict) -> dict:
         self.logger.log(f'[{self.project["code"]}][Tests] Getting attachments for case {case["title"]}')
         try:
-            attachments = await self.pools.source(self.testrail.get_attachments_case, case['id'])
+            attachments = await self.pools.source(self.zephyr.get_attachments_case, case['id'])
         except Exception as e:
             self.logger.log(f'[{self.project["code"]}][Tests] Failed to get attachments for case {case["title"]}: {e}', 'error')
+            return data
+        if not attachments or "attachments" not in attachments:
             return data
         self.logger.log(f'[{self.project["code"]}][Tests] Found {len(attachments["attachments"])} attachments for case {case["title"]}')
         for attachment in attachments['attachments']:
@@ -219,7 +221,7 @@ class Cases:
         return data
     
     def _set_status(self, case: dict, data: dict) -> dict:
-        # Not used yet, as testrail doesn't return case statuses
+        # Not used yet for Zephyr Enterprise
         return data
         data['status'] = self.mappings.case_statuses[case['status_id']] if case['status_id'] in self.mappings.case_statuses else 1
         return data

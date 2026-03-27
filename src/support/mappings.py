@@ -16,26 +16,13 @@ class Mappings:
         self.attachments_map = {}
         self.shared_steps = {}
 
-        # A map of TestRail project ids to Qase project codes
+        # Zephyr Enterprise project ids -> Qase project codes
         self.project_map = {}
-        # Step fields. Used to determine if a field is a step field or not during import
+        # Step fields: used to tell step-shaped custom fields from plain case fields
         self.step_fields = []
 
         self.refs_id = None
         self.group_id = None
-
-        # A map of TestRail custom fields types to Qase custom fields types
-        self.testrail_custom_fields_type = {
-            1: 1,
-            2: 0,
-            3: 2,
-            4: 7,
-            5: 4,
-            6: 3,
-            7: 8,
-            8: 9,
-            12: 6,
-        }
 
         self.zephyr_enterprise_fields_type = {
             1: 2,

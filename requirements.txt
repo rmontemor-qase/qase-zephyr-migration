@@ -3,9 +3,5 @@ certifi
 requests
 urllib3
 psutil
-pandas 
+pandas
 openpyxl
-html2text
-mysql-connector-python
-bs4
-asyncio

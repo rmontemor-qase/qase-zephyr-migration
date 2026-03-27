@@ -222,11 +222,14 @@ class QaseService:
 
     def create_cases(self, code: str, cases: list) -> bool:
         api_instance = CasesApi(self.client)
-
+        chunk_size = 100
         try:
-            # Create a new test cases.
-            api_response = api_instance.bulk(code, TestCasebulk(cases=cases))
-            return api_response.status
+            for i in range(0, len(cases), chunk_size):
+                chunk = cases[i : i + chunk_size]
+                api_response = api_instance.bulk(code, TestCasebulk(cases=chunk))
+                if not api_response.status:
+                    return False
+            return True
         except ApiException as e:
             self.logger.log("Exception when calling CasesApi->bulk: %s\n" % e)
         return False

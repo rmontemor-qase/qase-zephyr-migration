@@ -1,16 +1,15 @@
-import os
 import json
+import os
 
 
 class ConfigManager:
 
-    def __init__(self, config_file = './config.json', env_vars_prefix = 'QASE_'):
+    def __init__(self, config_file="./config.json", env_vars_prefix="QASE_"):
         self.config_file = config_file
         self.env_vars_prefix = env_vars_prefix
         self.config = {}
 
     def load_config(self):
-        # Load from file
         try:
             if os.path.exists(self.config_file):
                 with open(self.config_file, "r") as file:
@@ -41,40 +40,42 @@ class ConfigManager:
         for key in keys[:-1]:
             config = config.get(key, {})
         return config.get(keys[-1], None)
-    
-    # TODO: Add a method to build the config from the command line
+
     def build_config(self):
-        config = {}
+        print("Interactive setup: Zephyr Enterprise → Qase. Press Enter for defaults where offered.")
 
-        print("Please enter the following configuration details. Press Enter for default value.")
+        config = {
+            "qase": {},
+            "zephyr_enterprise": {"api": {}},
+            "projects": {"import": [], "status": "all"},
+        }
 
-        # Qase Configuration
-        config['qase']['token'] = input("Enter Qase token: ")
-        config['qase']['host'] = input("Enter Qase host (default: api.qase.io): ") or "api.qase.io"
+        config["qase"]["api_token"] = input("Qase API token: ").strip()
+        config["qase"]["host"] = input("Qase host (default: qase.io): ").strip() or "qase.io"
+        ssl = input("Use HTTPS for Qase? (y/n, default: y): ").strip().lower()
+        config["qase"]["ssl"] = ssl != "n"
+        ent = input("Qase Enterprise? (y/n, default: n): ").strip().lower()
+        config["qase"]["enterprise"] = ent == "y"
 
-        # Testrail Configuration
-        connection_type = input("Enter Testrail connection (api/db): ")
-        if connection_type.lower() == "api":
-            config['testrail']['connection'] = "api"
-            config['testrail']['api']['password'] = input("Enter Testrail API password: ")
-            config['testrail']['api']['host'] = input("Enter Testrail API host: ")
-            config['testrail']['api']['user'] = input("Enter Testrail API user: ")
-        elif connection_type.lower() == "db":
-            config['testrail']['connection'] = "db"
-            config['testrail']['db']['DB_HOST'] = input("Enter Testrail DB host: ")
-            config['testrail']['db']['DB_USER'] = input("Enter Testrail DB user: ")
-            config['testrail']['db']['DB_PASSWORD'] = input("Enter Testrail DB password: ")
-            config['testrail']['db']['DB_NAME'] = input("Enter Testrail DB name: ")
-            config['testrail']['db']['DB_PORT'] = input("Enter Testrail DB port: ")
+        scim = input("Qase SCIM token (optional, Enter to skip): ").strip()
+        if scim:
+            config["qase"]["scim_token"] = scim
 
-        # Projects Configuration
-        projects_import = input("Enter project names for import, separated by commas (default: []): ") or ""
-        config['projects']['import'] = [project.strip() for project in projects_import.split(',')] if projects_import else []
-        completed_input = input("Are the projects completed? (True/False, default: True): ")
-        config['projects']['completed'] = True if completed_input.lower() in ['true', ''] else False
+        config["zephyr_enterprise"]["api"]["host"] = input(
+            "Zephyr Enterprise base URL (e.g. https://zephyr.example.com, no /flex/html5 path): "
+        ).strip()
+        config["zephyr_enterprise"]["api"]["token"] = input("Zephyr Enterprise API token: ").strip()
 
-        # Save the configuration to a JSON file
-        with open('config.json', 'w') as config_file:
+        projects_import = input("Project names to import, comma-separated (default: all): ").strip()
+        if projects_import:
+            config["projects"]["import"] = [p.strip() for p in projects_import.split(",") if p.strip()]
+
+        config["projects"]["status"] = (
+            input("Project filter: all | active | archived (default: all): ").strip() or "all"
+        )
+
+        out_path = "config.json"
+        with open(out_path, "w") as config_file:
             json.dump(config, config_file, indent=4)
 
-        print("Configuration saved to config.json")
+        print(f"Configuration saved to {out_path}")

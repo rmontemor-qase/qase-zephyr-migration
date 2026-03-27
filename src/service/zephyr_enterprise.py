@@ -51,3 +51,6 @@ class ZephyrEnterpriseService:
     
     def get_suites_by_release(self, release_id: int):
         return self.repository.get_suites_by_release(release_id)
+
+    def get_attachments_case(self, case_id: int):
+        return self.repository.get_attachments_case(case_id)

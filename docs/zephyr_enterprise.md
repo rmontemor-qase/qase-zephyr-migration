@@ -18,31 +18,31 @@ Create a new config file from the example or use template:
 {
     "qase": {
         "api_token": "<QASE_API_TOKEN>",
-        "host": "<QASE_API_HOST|Default:qase.io>",
+        "host": "qase.io",
         "ssl": true,
         "enterprise": false
     },
     "zephyr_enterprise": {
         "api": {
-            "host": "<ZEPHYR_ENTERPRISE_API_HOST>",
-            "token": "<ZEPHYR_ENTERPRISE_API_TOKEN>",
+            "host": "https://zephyr.example.com",
+            "token": "<ZEPHYR_ENTERPRISE_API_TOKEN>"
         }
     },
     "projects": {
         "import": [],
-        "status": "all|active|archived"
-    },
+        "status": "all"
+    }
 }
 ```
 
 Required fields to fill:
 
-- `qase.host` - Qase host
-- `qase.api` - API token from Qase
-- `qase.scim` - SCIM token from Qase
-- `qase.ssl` - If set to `true` migrator will use `https` instead of `http` in all requests
-- `zephyr_enterprise.host` - URL of your Zephyr Enterprise instance
-- `zephyr_enterprise.token` - Zephyr Enterprise API token
+- `qase.host` — Qase API hostname (e.g. `qase.io`)
+- `qase.api_token` — Qase API token
+- `qase.scim_token` (optional) — SCIM token if you use SCIM user provisioning
+- `qase.ssl` — if `true`, use `https` for Qase requests
+- `zephyr_enterprise.api.host` — Zephyr server root only (no `/flex/html5` UI path)
+- `zephyr_enterprise.api.token` — Zephyr Enterprise API token
 
 Or you can copy the example config file from `examples/zephyr_enterprise.config.json` and fill it with your data.
 

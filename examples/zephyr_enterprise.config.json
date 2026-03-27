@@ -1,5 +1,4 @@
 {
-    "source": "zephyr-enterprise",
     "qase": {
         "api_token": "<QASE_API_TOKEN>",
         "host": "qase.io",
