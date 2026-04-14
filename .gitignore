@@ -168,5 +168,6 @@ output/
 stats/
 
 
-# Config files
+# Local credentials (copy from examples/config.example.json)
 /config.json
+zephyr_enterprise.config.json

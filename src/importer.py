@@ -7,6 +7,7 @@ from .entities.zephyr_enterprise import (
     Attachments,
     Suites,
     Cases,
+    Runs,
     Milestones,
     Configurations,
     SharedSteps,
@@ -17,9 +18,11 @@ from .support import ConfigManager, Logger, Mappings, ThrottledThreadPoolExecuto
 
 class Importer:
     def __init__(self, config: ConfigManager, logger: Logger) -> None:
+        z_workers = int(config.get("migration.zephyr_source_pool_workers", 16) or 16)
+        z_workers = max(4, min(z_workers, 64))
         self.pools = Pools(
             qase_pool=ThrottledThreadPoolExecutor(max_workers=8, requests=250, interval=12),
-            source_pool=ThreadPoolExecutor(max_workers=8),
+            source_pool=ThreadPoolExecutor(max_workers=z_workers),
         )
 
         self.logger = logger
@@ -57,7 +60,7 @@ class Importer:
             self.pools,
         ).import_projects()
 
-        # Step 3. Import attachments
+        # Step 3. Attachments (Zephyr: registry + uploads happen during case import; see ATTACHMENTS_XRAY_TO_QASE.md §14)
         self.mappings = Attachments(
             self.qase_service,
             self.source_service,
@@ -141,12 +144,12 @@ class Importer:
             self.pools,
         ).import_cases(project)
 
-        # Runs(
-        #     self.qase_service,
-        #     self.source_service,
-        #     self.logger,
-        #     self.mappings,
-        #     self.config,
-        #     project,
-        #     self.pools,
-        # ).import_runs()
+        self.mappings = Runs(
+            self.qase_service,
+            self.source_service,
+            self.logger,
+            self.mappings,
+            self.config,
+            project,
+            self.pools,
+        ).import_runs()

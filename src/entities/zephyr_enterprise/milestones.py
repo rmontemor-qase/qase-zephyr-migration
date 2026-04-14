@@ -1,3 +1,5 @@
+import html
+
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings
 
@@ -54,13 +56,22 @@ class Milestones:
             if prefix != '':
                 name = '[' + prefix + '] ' + name
 
-            if 'description' not in milestone:
-                milestone['description'] = ''
-                
+            description = html.unescape(milestone.get('description') or '')
+            due_date = None
+            end = milestone.get('endDate')
+            if end is not None:
+                try:
+                    due_date = round(int(end) / 1000)
+                except (TypeError, ValueError):
+                    self.logger.log(
+                        f"[{code}][Milestones] Ignoring invalid endDate for {milestone.get('name')!r}: {end!r}",
+                        "warning",
+                    )
+
             return self.qase.create_milestone(
-                code, 
-                title=name, 
-                description=milestone['description'],
-                status='completed' if bool(milestone['status']) else 'active',
-                due_date=round(milestone['endDate']/1000)
+                code,
+                title=name,
+                description=description,
+                status='completed' if bool(milestone.get('status')) else 'active',
+                due_date=due_date,
             )

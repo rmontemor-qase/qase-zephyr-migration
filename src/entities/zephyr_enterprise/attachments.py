@@ -1,6 +1,7 @@
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings, ConfigManager as Config, Pools
 
+
 class Attachments:
     def __init__(
             self,
@@ -19,5 +20,11 @@ class Attachments:
         self.pools = pools
     
     def import_all_attachments(self) -> Mappings:
-        # Zephyr Enterprise doesn't support bulk attachments import
+        """No separate bulk extract step: Zephyr files are downloaded during case import.
+
+        Aligns with ``ATTACHMENTS_XRAY_TO_QASE.md`` §1 / §7: Xray uses a global
+        ``attachments_map`` filled before cases; here ``Mappings.attachments_map`` is
+        populated per file in ``Cases._zephyr_attachments_import`` after each Qase
+        upload (flex ``fileId`` → ``filename``, ``hash``, ``url``).
+        """
         return self.mappings

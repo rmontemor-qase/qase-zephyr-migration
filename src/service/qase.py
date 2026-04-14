@@ -1,7 +1,12 @@
 from ..support import ConfigManager, Logger
 
 import certifi
+import io
 import json
+import mimetypes
+import os
+import time
+import urllib3.exceptions
 
 from qaseio.api_client import ApiClient
 from qaseio.configuration import Configuration
@@ -10,16 +15,31 @@ from qaseio.api.custom_fields_api import CustomFieldsApi
 from qaseio.api.system_fields_api import SystemFieldsApi
 from qaseio.api.projects_api import ProjectsApi
 from qaseio.api.suites_api import SuitesApi
-from qaseio.api.cases_api import CasesApi
 from qaseio.api.runs_api import RunsApi
 from qaseio.api.results_api import ResultsApi
 from qaseio.api.attachments_api import AttachmentsApi
 from qaseio.api.milestones_api import MilestonesApi
 from qaseio.api.configurations_api import ConfigurationsApi
 from qaseio.api.shared_steps_api import SharedStepsApi
+from qaseio.api.cases_api import CasesApi
 
-from qaseio.models import TestCasebulk, SuiteCreate, MilestoneCreate, CustomFieldCreate, CustomFieldCreateValueInner, ProjectCreate, RunCreate, ResultcreateBulk, ConfigurationCreate, ConfigurationGroupCreate, SharedStepCreate, SharedStepContentCreate
+from qaseio.models import (
+    Bulk200Response,
+    TestCasebulk,
+    SuiteCreate,
+    MilestoneCreate,
+    CustomFieldCreate,
+    CustomFieldCreateValueInner,
+    ProjectCreate,
+    RunCreate,
+    ResultcreateBulk,
+    ConfigurationCreate,
+    ConfigurationGroupCreate,
+    SharedStepCreate,
+    SharedStepContentCreate,
+)
 
+import traceback
 from datetime import datetime
 
 from qaseio.exceptions import ApiException
@@ -44,6 +64,37 @@ class QaseService:
         configuration.ssl_ca_cert = certifi.where()
 
         self.client = ApiClient(configuration)
+
+    def _retry_io(self, label: str, fn):
+        """Retry Qase SDK calls on transient TCP / TLS failures (connection reset, broken pipe, etc.)."""
+        max_retries = int(self.config.get("qase.request_max_retries", 5) or 5)
+        backoff = float(self.config.get("qase.request_retry_backoff_sec", 2) or 2)
+        last_exc = None
+        for attempt in range(max_retries + 1):
+            try:
+                return fn()
+            except ApiException:
+                raise
+            except (
+                urllib3.exceptions.ProtocolError,
+                urllib3.exceptions.ReadTimeoutError,
+                ConnectionError,
+                TimeoutError,
+                BrokenPipeError,
+                OSError,
+            ) as e:
+                last_exc = e
+                if attempt >= max_retries:
+                    break
+                delay = min(backoff * (2 ** attempt), 60.0)
+                self.logger.log(
+                    f'[{label}] transient I/O (attempt {attempt + 1}/{max_retries + 1}): {e!r}; '
+                    f'retry in {delay:.1f}s',
+                    "warning",
+                )
+                time.sleep(delay)
+        assert last_exc is not None
+        raise last_exc
 
     def _get_users(self, limit=100, offset=0):
         try:
@@ -77,13 +128,29 @@ class QaseService:
     def get_case_custom_fields(self):
         self.logger.log('Getting custom fields from Qase')
         try:
-            api_instance = CustomFieldsApi(self.client)
-            # Get all custom fields.
-            api_response = api_instance.get_custom_fields(entity='case', limit=100)
-            if api_response.status and api_response.result.entities:
-                return api_response.result.entities
+            def call():
+                api_instance = CustomFieldsApi(self.client)
+                api_response = api_instance.get_custom_fields(entity='case', limit=100)
+                if api_response.status and api_response.result.entities:
+                    return api_response.result.entities
+                return []
+
+            return self._retry_io("Qase CustomFieldsApi->get_custom_fields", call)
         except ApiException as e:
             self.logger.log("Exception when calling CustomFieldsApi->get_custom_fields: %s\n" % e)
+        except (
+            urllib3.exceptions.ProtocolError,
+            urllib3.exceptions.ReadTimeoutError,
+            ConnectionError,
+            TimeoutError,
+            BrokenPipeError,
+            OSError,
+        ) as e:
+            self.logger.log(
+                f"Exception when calling CustomFieldsApi->get_custom_fields (network, after retries): {e!r}",
+                "error",
+            )
+        return None
 
     def create_custom_field(self, data) -> int:
         try:
@@ -135,13 +202,29 @@ class QaseService:
 
     def get_system_fields(self):
         try:
-            api_instance = SystemFieldsApi(self.client)
-            # Get all system fields.
-            api_response = api_instance.get_system_fields()
-            if api_response.status and api_response.result:
-                return api_response.result
+            def call():
+                api_instance = SystemFieldsApi(self.client)
+                api_response = api_instance.get_system_fields()
+                if api_response.status and api_response.result:
+                    return api_response.result
+                return []
+
+            return self._retry_io("Qase SystemFieldsApi->get_system_fields", call)
         except ApiException as e:
             self.logger.log("Exception when calling SystemFieldsApi->get_system_fields: %s\n" % e)
+        except (
+            urllib3.exceptions.ProtocolError,
+            urllib3.exceptions.ReadTimeoutError,
+            ConnectionError,
+            TimeoutError,
+            BrokenPipeError,
+            OSError,
+        ) as e:
+            self.logger.log(
+                f"Exception when calling SystemFieldsApi->get_system_fields (network, after retries): {e!r}",
+                "error",
+            )
+        return []
 
     @staticmethod
     def __get_default_value(field):
@@ -220,26 +303,272 @@ class QaseService:
         )
         return api_response.result.id
 
-    def create_cases(self, code: str, cases: list) -> bool:
-        api_instance = CasesApi(self.client)
+    def _build_case_bulk_json_body(self, chunk: list) -> dict:
+        """Build JSON for ``POST /v1/case/{{code}}/bulk`` so case-level attachments apply.
+
+        Qase expects each bulk case object to include ``steps_type`` (e.g. ``classic``) together
+        with ``attachments: [\"hash\", ...]``. The generated ``TestCasebulkCasesInner`` model
+        has no ``steps_type`` field, so we merge it into the dict after ``to_dict()`` — same
+        shape as: ``{\"cases\": [{\"steps_type\": \"classic\", \"attachments\": [\"…\"], …}]}``.
+        """
+        body = TestCasebulk(cases=chunk).to_dict()
+        steps_type = str(self.config.get("migration.qase_case_steps_type", "classic") or "classic")
+        inject_with_att = bool(
+            self.config.get("migration.qase_bulk_inject_steps_type_with_attachments", True)
+        )
+        inject_always = bool(
+            self.config.get("migration.qase_bulk_inject_steps_type_always", True)
+        )
+        n_with_att = 0
+        for c in body.get("cases") or []:
+            if not isinstance(c, dict):
+                continue
+            att = c.get("attachments")
+            if isinstance(att, list):
+                c["attachments"] = [str(x) for x in att if x is not None]
+            if inject_always:
+                c["steps_type"] = steps_type
+            elif inject_with_att and isinstance(c.get("attachments"), list) and len(c["attachments"]) > 0:
+                c["steps_type"] = steps_type
+                n_with_att += 1
+        if n_with_att:
+            self.logger.log(
+                f'[Qase][Cases] bulk body: injected steps_type={steps_type!r} on {n_with_att} case(s) '
+                f'with non-empty attachments[]'
+            )
+        return body
+
+    @staticmethod
+    def _qase_http_body_absent_or_empty(data) -> bool:
+        """True when RESTResponse.data is missing or empty (Qase client assumes bytes for JSON decode)."""
+        if data is None:
+            return True
+        if isinstance(data, (bytes, bytearray)) and not data.strip():
+            return True
+        return False
+
+    def _parse_bulk_case_response(self, code: str, chunk_num: int, n_chunks: int, response_data):
+        """Deserialize POST /case/{code}/bulk. Handles empty 2xx bodies (urllib3 can leave data None)."""
+        st = getattr(response_data, "status", None) or 0
+        raw = getattr(response_data, "data", None)
+        if 200 <= st <= 299 and self._qase_http_body_absent_or_empty(raw):
+            # Documented shape: 200 + JSON with status and result.ids — see
+            # https://developers.qase.io/reference/bulk
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} HTTP {st} with empty/missing body; '
+                f'assuming bulk create succeeded (verify in Qase if needed)',
+                'warning',
+            )
+            return Bulk200Response(status=True, result=None)
+        return self.client.response_deserialize(
+            response_data=response_data,
+            response_types_map={
+                "200": "Bulk200Response",
+                "400": None,
+                "401": None,
+                "403": None,
+                "404": None,
+                "422": None,
+                "429": None,
+            },
+        ).data
+
+    @staticmethod
+    def _bulk_chunk_title_suite(case_obj) -> tuple:
+        """Title and suite id from a ``TestCasebulkCasesInner`` (or dict-like)."""
+        d = case_obj.to_dict() if hasattr(case_obj, "to_dict") else {}
+        title = (getattr(case_obj, "title", None) or d.get("title") or "").strip()
+        sid = getattr(case_obj, "suite_id", None)
+        if sid is None:
+            sid = d.get("suite_id")
+        return title, sid
+
+    def _hydrate_bulk_case_ids(self, code: str, chunk: list) -> list:
+        """Resolve Qase case ids via ``GET /case/{{code}}`` when bulk omits ``result.ids`` (empty body)."""
+        if not bool(self.config.get("migration.qase_bulk_hydrate_case_ids", True)):
+            return [None] * len(chunk)
+        api = CasesApi(self.client)
+        out: list = []
+        for case_obj in chunk:
+            title, suite_id = self._bulk_chunk_title_suite(case_obj)
+            if not title or suite_id is None:
+                self.logger.log(
+                    f"[Qase][Cases] {code}: hydrate skipped row — title={title!r} suite_id={suite_id!r}",
+                    "warning",
+                )
+                out.append(None)
+                continue
+            try:
+                resp = self._retry_io(
+                    f"Qase][Cases][hydrate][{code}]",
+                    lambda: api.get_cases(
+                        code=code,
+                        suite_id=int(suite_id),
+                        search=title,
+                        limit=100,
+                        offset=0,
+                    ),
+                )
+            except ApiException as e:
+                self.logger.log(
+                    f"[Qase][Cases] {code}: hydrate GET /case failed: {e!s}"[:2000],
+                    "warning",
+                )
+                out.append(None)
+                continue
+            if not resp or not getattr(resp, "status", False):
+                out.append(None)
+                continue
+            result = getattr(resp, "result", None)
+            entities = getattr(result, "entities", None) if result is not None else None
+            if not isinstance(entities, list) or not entities:
+                out.append(None)
+                continue
+            cid = None
+            for ent in entities:
+                et = (getattr(ent, "title", None) or "").strip()
+                if et == title:
+                    cid = getattr(ent, "id", None)
+                    break
+            if cid is None and len(entities) == 1:
+                cid = getattr(entities[0], "id", None)
+            try:
+                out.append(int(cid) if cid is not None else None)
+            except (TypeError, ValueError):
+                out.append(None)
+        n_ok = sum(1 for x in out if x is not None)
+        if n_ok:
+            self.logger.log(
+                f"[Qase][Cases] {code}: hydrate resolved {n_ok}/{len(chunk)} case id(s) via GET /case "
+                f"(search + suite_id)"
+            )
+        return out
+
+    def create_cases(self, code: str, cases: list) -> tuple:
+        """Bulk-create cases. Returns ``(success, ids)`` where ``ids`` are Qase case ids in request order."""
         chunk_size = 100
+        if not cases:
+            self.logger.log(f'[Qase][Cases] {code}: create_cases called with empty list; skipping', 'warning')
+            return True, []
+        total = len(cases)
+        n_chunks = (total + chunk_size - 1) // chunk_size
+        self.logger.log(
+            f'[Qase][Cases] {code}: bulk create {total} case(s) in {n_chunks} chunk(s) of up to {chunk_size}'
+        )
+        all_ids: list = []
         try:
             for i in range(0, len(cases), chunk_size):
                 chunk = cases[i : i + chunk_size]
-                api_response = api_instance.bulk(code, TestCasebulk(cases=chunk))
-                if not api_response.status:
-                    return False
-            return True
+                chunk_num = i // chunk_size + 1
+                first_title = getattr(chunk[0], "title", None) or getattr(chunk[0], "_title", None)
+                self.logger.log(
+                    f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} offset={i} size={len(chunk)} '
+                    f'first_title={first_title!r}'
+                )
+                body_dict = self._build_case_bulk_json_body(chunk)
+                method, url, header_params, body, post_params = self.client.param_serialize(
+                    method="POST",
+                    resource_path="/case/{code}/bulk",
+                    path_params={"code": code},
+                    query_params=[],
+                    header_params={
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                    },
+                    body=body_dict,
+                    post_params=[],
+                    files={},
+                    auth_settings=["TokenAuth"],
+                    collection_formats={},
+                    _host=None,
+                    _request_auth=None,
+                )
+                response_data = self._retry_io(
+                    f"Qase][Cases][{code}]",
+                    lambda: self.client.call_api(
+                        method,
+                        url,
+                        header_params=header_params,
+                        body=body,
+                        post_params=post_params,
+                        _request_timeout=None,
+                    ),
+                )
+                api_response = self._parse_bulk_case_response(
+                    code, chunk_num, n_chunks, response_data
+                )
+                ok = bool(api_response.status)
+                self.logger.log(
+                    f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} response status={ok!r} '
+                    f'raw_status={getattr(api_response, "status", None)!r}'
+                )
+                res = getattr(api_response, "result", None)
+                if res is not None:
+                    self.logger.log(f'[Qase][Cases] {code}: chunk {chunk_num} result type={type(res).__name__!r}')
+                if not ok:
+                    self.logger.log(
+                        f'[Qase][Cases] {code}: chunk {chunk_num} failed — full response: {api_response!r}'[:4000],
+                        'error',
+                    )
+                    return False, all_ids
+                bulk_ids: list = []
+                if res is not None:
+                    raw_ids = getattr(res, "ids", None)
+                    if isinstance(raw_ids, list):
+                        bulk_ids = [int(x) for x in raw_ids if x is not None]
+                if len(bulk_ids) == len(chunk):
+                    merged = bulk_ids
+                else:
+                    if bulk_ids:
+                        self.logger.log(
+                            f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned {len(bulk_ids)} id(s), '
+                            f'expected {len(chunk)} — hydrating via GET /case',
+                            'warning',
+                        )
+                    else:
+                        self.logger.log(
+                            f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned no id(s); '
+                            f'hydrating via GET /case (search + suite_id)',
+                            'warning',
+                        )
+                    hydrated = self._hydrate_bulk_case_ids(code, chunk)
+                    merged = []
+                    for i in range(len(chunk)):
+                        bid = bulk_ids[i] if i < len(bulk_ids) else None
+                        hid = hydrated[i] if i < len(hydrated) else None
+                        merged.append(bid if bid is not None else hid)
+                all_ids.extend(merged)
+            self.logger.log(f'[Qase][Cases] {code}: all {n_chunks} bulk chunk(s) completed with status True')
+            return True, all_ids
         except ApiException as e:
-            self.logger.log("Exception when calling CasesApi->bulk: %s\n" % e)
-        return False
+            body = getattr(e, "body", None)
+            self.logger.log(
+                f'[Qase][Cases] {code}: ApiException on bulk — '
+                f'status={getattr(e, "status", None)!r} '
+                f'reason={getattr(e, "reason", None)!r} '
+                f'body={body!s}'[:8000],
+                'error',
+            )
+        except Exception as e:
+            self.logger.log(f'[Qase][Cases] {code}: unexpected error on bulk: {e!r}', 'error')
+            self.logger.log(f'[Qase][Cases] {code}: traceback:\n{traceback.format_exc()}', 'error')
+        return False, all_ids
 
-    def create_run(self, run: list, project_code: str, cases: list = [], milestone_id = None):
+    def create_run(self, run: dict, project_code: str, cases: list = [], milestone_id = None):
         api_instance = RunsApi(self.client)
 
+        def _fmt_ts(ts: int) -> str:
+            """Qase expects comparable times; use UTC for both start and end (was mixed utc/local)."""
+            return datetime.utcfromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M:%S")
+
+        created = int(run["created_on"])
+        completed = int(run["completed_on"])
+        if completed < created:
+            completed = created
+
         data = {
-            'start_time': datetime.utcfromtimestamp(run['created_on']).strftime('%Y-%m-%d %H:%M:%S'),
-            'author_id': run['author_id']
+            "start_time": _fmt_ts(created),
+            "author_id": run["author_id"],
         }
 
         if run['description']:
@@ -254,7 +583,7 @@ class QaseService:
             data['configurations'] = run['configurations']
 
         if run['is_completed']:
-            data['end_time'] = datetime.fromtimestamp(run['completed_on']).strftime('%Y-%m-%d %H:%M:%S')
+            data["end_time"] = _fmt_ts(completed)
 
         if milestone_id:
             data['milestone_id'] = milestone_id
@@ -268,12 +597,75 @@ class QaseService:
         except Exception as e:
             self.logger.log(f'Exception when calling RunsApi->create_run: {e}')
 
+    def complete_run(self, project_code: str, run_id: int) -> bool:
+        """POST ``/run/{code}/{id}/complete`` — Qase marks a run completed (separate from create-time flags)."""
+        code = str(project_code).strip()
+        try:
+            rid = int(run_id)
+        except (TypeError, ValueError):
+            self.logger.log(f'[Qase][Run] complete_run: invalid run_id {run_id!r}', 'error')
+            return False
+        try:
+            method, url, header_params, body, post_params = self.client.param_serialize(
+                method="POST",
+                resource_path="/run/{code}/{id}/complete",
+                path_params={"code": code, "id": rid},
+                query_params=[],
+                header_params={"Accept": "application/json"},
+                body=None,
+                post_params=[],
+                files={},
+                auth_settings=["TokenAuth"],
+                collection_formats={},
+                _host=None,
+                _request_auth=None,
+            )
+            response_data = self._retry_io(
+                f"Qase][Run][complete][{code}][{rid}]",
+                lambda: self.client.call_api(
+                    method,
+                    url,
+                    header_params=header_params,
+                    body=body,
+                    post_params=post_params,
+                    _request_timeout=None,
+                ),
+            )
+        except ApiException as e:
+            self.logger.log(
+                f'[Qase][Run] POST /run/{code}/{rid}/complete ApiException '
+                f'status={getattr(e, "status", None)!r} body={getattr(e, "body", None)!s}'[:4000],
+                'error',
+            )
+            return False
+        except Exception as e:
+            self.logger.log(f'[Qase][Run] complete_run: {e!r}', 'error')
+            return False
+        st = int(getattr(response_data, "status", 0) or 0)
+        if not (200 <= st <= 299):
+            self.logger.log(
+                f'[Qase][Run] POST /run/{code}/{rid}/complete HTTP {st}',
+                'error',
+            )
+            return False
+        raw = getattr(response_data, "data", None)
+        if raw:
+            try:
+                b = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+                payload = json.loads(b)
+                if isinstance(payload, dict) and payload.get('status') is False:
+                    return False
+            except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+                pass
+        return True
+
     def send_bulk_results(self, tr_run, results, qase_run_id, qase_code, mappings, cases_map):
         res = []
 
         if results:
             for result in results:
-                if result['status_id'] != 3:
+                # Zephyr uses string "3" for in-progress; ``!= 3`` missed str and sent bogus rows.
+                if str(result.get("status_id", "")).strip() != "3":
 
                     elapsed = 0
                     if 'elapsed' in result and result['elapsed']:
@@ -374,13 +766,28 @@ class QaseService:
         return total_seconds
 
     def upload_attachment(self, code, attachment_data):
+        """Upload to Qase. ``attachment_data`` is a filesystem path (str), or ``(filename, bytes)`` as in TestRail §3.1.
+
+        The qaseio client accepts path strings or ``io.BytesIO`` with ``.name`` and ``.mime`` set; tuple input is wrapped that way.
+        """
         api_attachments = AttachmentsApi(self.client)
         try:
-            response = api_attachments.upload_attachment(
-                    code, file=[attachment_data],
-                )
+            file_payload = attachment_data
+            if isinstance(attachment_data, (tuple, list)) and len(attachment_data) == 2:
+                fname, raw = attachment_data[0], attachment_data[1]
+                if isinstance(raw, bytearray):
+                    raw = bytes(raw)
+                elif not isinstance(raw, bytes):
+                    raw = bytes(raw)
+                buf = io.BytesIO(raw)
+                buf.name = os.path.basename(str(fname)) or "attachment"
+                buf.mime = mimetypes.guess_type(str(fname))[0] or "application/octet-stream"
+                file_payload = buf
+            elif isinstance(attachment_data, io.BytesIO):
+                file_payload = attachment_data
+            response = api_attachments.upload_attachment(code, file=[file_payload])
 
-            if response.status:
+            if response.status and response.result:
                 return response.result[0].to_dict()
         except Exception as e:
             self.logger.log(f'Exception when calling AttachmentsApi->upload_attachment: {e}')
@@ -393,7 +800,7 @@ class QaseService:
         }
 
         if description:
-            data['description']: description
+            data['description'] = description
 
         if due_date:
             data['due_date'] = due_date

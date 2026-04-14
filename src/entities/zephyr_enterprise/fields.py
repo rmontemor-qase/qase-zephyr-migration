@@ -36,14 +36,17 @@ class Fields:
     async def import_fields_async(self):
         self.logger.log('[Fields] Loading custom fields from Qase')
         qase_custom_fields = await self.pools.qs(self.qase.get_case_custom_fields)
+        qase_custom_fields = qase_custom_fields or []
 
         self.logger.log('[Fields] Loading custom fields from Zephyr Enterprise')
         zephyr_custom_fields = await self.pools.source(self.zephyr.get_case_custom_fields)
 
         self.logger.log('[Fields] Loading system fields from Qase')
         qase_system_fields = await self.pools.qs(self.qase.get_system_fields)
+        qase_system_fields = qase_system_fields or []
         for field in qase_system_fields:
             self.system_fields.append(field.to_dict())
+        self.mappings.register_qase_system_fields(self.system_fields)
 
         #async with asyncio.TaskGroup() as tg:
         #    tg.create_task(self._create_types_map())

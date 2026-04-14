@@ -1,4 +1,5 @@
 import asyncio
+import html
 
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings, ConfigManager as Config, Pools
@@ -101,7 +102,7 @@ class Suites:
             parent_id: Optional[int] = None, 
             zephyr_suite_id: Optional[int] = None
     ):
-        description = description if description else ""
+        description = html.unescape(description) if description else ""
         #description = self.attachments.check_and_replace_attachments(description, qase_code)
         parent_id = self.suites_map.get(parent_id, None) if parent_id else None
 

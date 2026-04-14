@@ -17,8 +17,20 @@ class ConfigManager:
         except Exception as e:
             print(f"⚠️  Failed to load config from file {self.config_file}: {e}")
 
-    def get(self, key):
-        return self._get_config(key)
+    def get(self, key, default=None):
+        """Dot-path lookup like ``qase.host``. Missing keys return ``default`` (``dict.get`` semantics)."""
+        keys = key.split(".")
+        config = self.config
+        for k in keys[:-1]:
+            if not isinstance(config, dict) or k not in config:
+                return default
+            config = config[k]
+        if not isinstance(config, dict):
+            return default
+        last = keys[-1]
+        if last not in config:
+            return default
+        return config[last]
 
     def _get_keys(self, config, prefix=""):
         for key, value in config.items():
@@ -33,13 +45,6 @@ class ConfigManager:
         for key in keys[:-1]:
             config = config.setdefault(key, {})
         config[keys[-1]] = value
-
-    def _get_config(self, key):
-        keys = key.split(".")
-        config = self.config
-        for key in keys[:-1]:
-            config = config.get(key, {})
-        return config.get(keys[-1], None)
 
     def build_config(self):
         print("Interactive setup: Zephyr Enterprise → Qase. Press Enter for defaults where offered.")
