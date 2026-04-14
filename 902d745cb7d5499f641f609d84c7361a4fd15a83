@@ -1,0 +1,64 @@
+src/entities/zephyr_enterprise/runs.py
+  b4460fa771302020 2-4,10-28,30-42,57-66,267-288,291-301,303-310,320,325-326,434-441,444-576,579-596,599-604,607-621,629-640,645-676,683,690,699,712,725,734,743,747,754,765,804,816,836,839-840,843,850,902
+  4d2637dd710b759b 5-6,43-56,67-266,321-322,327-433,442-443,577-578,597-598,605-606,622-628,641-644,677-682,684-689,691-698,700-711,713-724,726-733,735-742,744-746,748-753,755-764,766-803,805-815,817-835,837-838,841-842,844-849,851-900
+src/api/zephyr_enterprise.py
+  4d2637dd710b759b 75
+  b4460fa771302020 1,41-45,54-68,79-85,87-137
+src/service/zephyr_enterprise.py
+  b4460fa771302020 14-16,31-40,76-97,101-109,112,119-120
+  4d2637dd710b759b 98-100,110-111,113-118
+README.md
+  4d2637dd710b759b 3,5,7,9-13,19-43,46,48-77,83-142,144-174,176,178,180
+src/importer.py
+  b4460fa771302020 10,147-155
+src/entities/zephyr_enterprise/suites.py
+  b4460fa771302020 2,105
+src/entities/zephyr_enterprise/milestones.py
+  b4460fa771302020 1-2,59
+src/entities/zephyr_enterprise/zephyr_attachment_transform.py
+  b4460fa771302020 10,116-117,125
+src/entities/zephyr_enterprise/cases.py
+  b4460fa771302020 3,210,212,222,244,373-381,385-390,393,418-421,473,514-520,629-631,713,715-716,718,737,758,1119,1323-1325,1334,1340,1344,1348
+  4d2637dd710b759b 2,27-29,42-54,211,221,223-243,245-250,1540-1554
+src/support/mappings.py
+  b4460fa771302020 19-21,108-119
+src/service/qase.py
+  b4460fa771302020 447-448,452,458,513,515-517,542,555,557
+  4d2637dd710b759b 24,376-446,514,518-540,560-568,570-571,586,600-661,667-668
+src/repository/zephyr_enterprise/api.py
+  4d2637dd710b759b 1,66-102,264-271,292-294,296-301,305-309,313-328
+  b4460fa771302020 2-3,8-65,103-131,231-263,272-291,295,302-304,310-312,329-400,467,472-492,572
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.2.8",
+  "base_commit_sha": "902d745cb7d5499f641f609d84c7361a4fd15a83",
+  "prompts": {
+    "4d2637dd710b759b": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "71ed5167-b487-4246-a164-98b9156750bc",
+        "model": "composer-2"
+      },
+      "human_author": "rmontemor-qase",
+      "messages": [],
+      "total_additions": 1144,
+      "total_deletions": 410,
+      "accepted_lines": 1035,
+      "overriden_lines": 0
+    },
+    "b4460fa771302020": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "b2fe3415-99c7-4cb1-ba5e-c0fe08b1124a",
+        "model": "default"
+      },
+      "human_author": "rmontemor-qase",
+      "messages": [],
+      "total_additions": 1128,
+      "total_deletions": 239,
+      "accepted_lines": 801,
+      "overriden_lines": 0
+    }
+  }
+}
