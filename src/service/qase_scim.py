@@ -11,10 +11,12 @@ class QaseScimService:
         self.config = config
         self.logger = logger
 
+        # SCIM base host (hostname only, e.g. qase.io); falls back to qase.host for backward compatibility.
+        scim_base = self.config.get("qase.scim_host") or self.config.get("qase.host")
         self.client = QaseScimClient(
-            base_url=self.config.get('qase.host'), 
-            token=self.config.get('qase.scim_token'), 
-            ssl=bool(self.config.get('qase.ssl'))
+            base_url=scim_base,
+            token=self.config.get("qase.scim_token"),
+            ssl=bool(self.config.get("qase.ssl")),
         )
 
     def create_user(self, email, first_name, last_name, roleTitle, is_active=True):

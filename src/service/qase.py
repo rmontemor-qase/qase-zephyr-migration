@@ -659,7 +659,18 @@ class QaseService:
                 pass
         return True
 
-    def send_bulk_results(self, tr_run, results, qase_run_id, qase_code, mappings, cases_map):
+    def send_bulk_results(
+        self,
+        tr_run,
+        results,
+        qase_run_id,
+        qase_code,
+        mappings,
+        cases_map,
+        result_statuses=None,
+    ):
+        """Send bulk results. If ``result_statuses`` is set, use it for Zephyr→Qase status slugs (thread-safe for parallel run uploads)."""
+        sts = result_statuses if result_statuses is not None else (mappings.result_statuses or {})
         res = []
 
         if results:
@@ -685,10 +696,10 @@ class QaseService:
                         status = 'skipped'
                         if ("status_id" in result
                             and result["status_id"] is not None
-                                and result["status_id"] in mappings.result_statuses
-                            and mappings.result_statuses[result["status_id"]]
+                                and result["status_id"] in sts
+                            and sts[result["status_id"]]
                             ):
-                            status = mappings.result_statuses[result["status_id"]]
+                            status = sts[result["status_id"]]
                         data = {
                             "case_id": cases_map[result['test_id']],
                             "status": status,
@@ -705,11 +716,15 @@ class QaseService:
                         #if (result['defects']):
                             #self.defects.append({"case_id": result["case_id"],"defects": result['defects'],"run_id": qase_run_id})
 
-                        if result['created_by']:
-                            data['author_id'] = mappings.get_user_id(result['created_by'])
+                        # Always map Zephyr user id → Qase author (``if created_by`` skipped id 0 before).
+                        try:
+                            z_uid = int(result.get("created_by") or 0)
+                        except (TypeError, ValueError):
+                            z_uid = 0
+                        data["author_id"] = mappings.get_user_id(z_uid)
 
                         if 'custom_step_results' in result and result['custom_step_results']:
-                            data['steps'] = self.prepare_result_steps(result['custom_step_results'], mappings.result_statuses)
+                            data['steps'] = self.prepare_result_steps(result['custom_step_results'], sts)
 
                         res.append(data)
 

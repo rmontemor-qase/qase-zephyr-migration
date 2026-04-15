@@ -40,15 +40,18 @@ class Importer:
 
     def start(self):
         # Step 1. Build users map
-        self.mappings = Users(
-            self.qase_service,
-            self.source_service,
-            self.logger,
-            self.mappings,
-            self.config,
-            self.pools,
-            self.qase_scim_service,
-        ).import_users()
+        if self.config.get("users.migrate", True):
+            self.mappings = Users(
+                self.qase_service,
+                self.source_service,
+                self.logger,
+                self.mappings,
+                self.config,
+                self.pools,
+                self.qase_scim_service,
+            ).import_users()
+        else:
+            self.logger.log("[Users] Skipping user migration (users.migrate is false).")
 
         # Step 2. Import project and build projects map
         self.mappings = Projects(

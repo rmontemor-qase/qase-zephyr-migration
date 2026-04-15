@@ -4,8 +4,22 @@
         "host": "qase.io",
         "ssl": true,
         "enterprise": false,
+        "scim_token": "<QASE_SCIM_TOKEN_OPTIONAL>",
+        "scim_host": "qase.io",
         "request_max_retries": 5,
         "request_retry_backoff_sec": 2
+    },
+    "users": {
+        "migrate": true,
+        "default": 1,
+        "create": false,
+        "inactive": false
+    },
+    "groups": {
+        "create": false,
+        "name": "Zephyr Migration",
+        "name_prefix": "",
+        "from_user_group_sets": true
     },
     "zephyr_enterprise": {
         "api": {

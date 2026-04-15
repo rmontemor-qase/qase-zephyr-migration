@@ -66,6 +66,12 @@ class ConfigManager:
         if scim:
             config["qase"]["scim_token"] = scim
 
+        scim_host = input(
+            "Qase SCIM host — hostname only, same as API (default: same as Qase host above, Enter to use that): "
+        ).strip()
+        if scim_host:
+            config["qase"]["scim_host"] = scim_host
+
         config["zephyr_enterprise"]["api"]["host"] = input(
             "Zephyr Enterprise base URL (e.g. https://zephyr.example.com, no /flex/html5 path): "
         ).strip()

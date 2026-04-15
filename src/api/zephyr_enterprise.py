@@ -150,6 +150,44 @@ class ZephyrEnterpriseApiClient:
             backoff_factor=backoff_factor,
         )
 
+    def get_server_path(self, relative_path: str, *, read_timeout=None, max_retries=None, backoff_factor=None):
+        """GET JSON from a path under the server origin (e.g. ``flex/services/rest/v3/...``).
+
+        Unlike :meth:`get`, this is not prefixed with ``flex/services/rest/latest/``.
+        Used for v3 endpoints such as ``externalGroup/search`` (see SmartBear docs).
+        """
+        path = (relative_path or "").lstrip("/")
+        uri = path
+        full_url = self.base_url.rstrip("/") + "/" + path
+        timeout = self.request_timeout
+        if read_timeout is not None:
+            timeout = (self.request_timeout[0], float(read_timeout))
+        mr = self.max_retries if max_retries is None else int(max_retries)
+        bf = self.backoff_factor if backoff_factor is None else float(backoff_factor)
+        for attempt in range(mr + 1):
+            try:
+                response = requests.get(
+                    full_url,
+                    headers=self.headers,
+                    timeout=timeout,
+                )
+                if response.status_code != 429 and response.status_code <= 201:
+                    return self.process_response(response, uri)
+                if response.status_code == 403:
+                    raise APIError("Access denied.")
+                if response.status_code == 400:
+                    raise APIError("Invalid data or entity not found.")
+                time.sleep(bf * (2 ** attempt))
+            except (
+                requests.exceptions.Timeout,
+                http.client.RemoteDisconnected,
+                ConnectionResetError,
+                requests.exceptions.ConnectionError,
+            ):
+                time.sleep(bf * (2 ** attempt))
+            if attempt == mr:
+                raise APIError("Max retries reached or server error.")
+
     def send_request(
         self,
         request_method,

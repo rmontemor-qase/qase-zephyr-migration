@@ -158,7 +158,25 @@ class ZephyrEnterpriseApiRepository:
         return self.client.get('user/filter?includeDashboardUser=true')
     
     def get_groups(self, limit = 250, offset = 0):
-        return
+        """Legacy no-op. Prefer :meth:`search_external_groups` or ``groupSet`` on ``user/filter`` users."""
+        return None
+
+    def search_external_groups(self, name: str = "", pagesize: int = 100):
+        """LDAP/Crowd directory groups (not Zephyr internal QA/Guest rows on users).
+
+        SmartBear documents:
+        ``GET {server}/flex/services/rest/v3/externalGroup/search?name=&pagesize=``.
+        Omit ``name`` to list up to ``pagesize`` matches.
+        """
+        q = quote((name or "").strip(), safe="")
+        try:
+            ps = int(pagesize)
+        except (TypeError, ValueError):
+            ps = 100
+        ps = max(1, min(500, ps))
+        return self.client.get_server_path(
+            f"flex/services/rest/v3/externalGroup/search?name={q}&pagesize={ps}"
+        )
     
     def get_case_types(self):
         return
@@ -243,10 +261,19 @@ class ZephyrEnterpriseApiRepository:
             return None
 
     def get_cycles_for_release(self, project_id: int, release_id: int) -> list:
-        """Cycles for a release: query form (docs) then ``GET cycle/release/{id}`` (Apiary)."""
+        """Cycles for a release.
+
+        **Order matters:** ``GET cycle/release/{{id}}`` (Apiary) is usually fast. Some servers
+        respond very slowly or retry for minutes on ``cycle?projectId=…&releaseId=…`` — that
+        was tried first historically and dominated wall time. We try ``cycle/release`` first,
+        then the query-param variants for older servers.
+        """
+        rid = int(release_id)
+        pid = int(project_id)
         for uri in (
-            f"cycle?projectId={int(project_id)}&releaseId={int(release_id)}",
-            f"cycle?projectid={int(project_id)}&releaseid={int(release_id)}",
+            f"cycle/release/{rid}",
+            f"cycle?projectId={pid}&releaseId={rid}",
+            f"cycle?projectid={pid}&releaseid={rid}",
         ):
             try:
                 raw = self.client.get(uri)
@@ -255,11 +282,7 @@ class ZephyrEnterpriseApiRepository:
             rows = _unwrap_cycles_list(raw)
             if rows:
                 return rows
-        try:
-            raw = self.client.get(f"cycle/release/{int(release_id)}")
-            return _unwrap_cycles_list(raw)
-        except APIError:
-            return []
+        return []
 
     def get_cycle(self, cycle_id: int):
         """``GET cycle/{{id}}`` — cycle name, ``cyclePhases`` (phase names), dates."""

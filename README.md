@@ -51,8 +51,32 @@ Minimal shape:
 | `qase.api_token` | API token. |
 | `qase.ssl` | If `true`, use `https` for Qase requests. |
 | `qase.enterprise` | Enterprise hostname pattern when applicable. |
-| `qase.scim_token` | Optional; SCIM user provisioning. |
+| `qase.scim_token` | Optional; SCIM user provisioning (required with `users.create`). |
+| `qase.scim_host` | Optional; SCIM API hostname only (e.g. `qase.io`). Defaults to `qase.host` if omitted. |
 | `qase.request_max_retries` / `qase.request_retry_backoff_sec` | Optional; transient HTTP retries (see `config.example.json`). |
+
+**Users (optional)**
+
+| Key | Description |
+|-----|-------------|
+| `users.migrate` | If `false`, skip the user-mapping step entirely (default `true`). |
+| `users.default` | Qase user id used when a Zephyr user does not match an author in Qase. |
+| `users.create` | If `true`, create missing users via SCIM (requires `qase.scim_token`). You are prompted to type `yes` before any users are created. |
+| `users.inactive` | If `true`, include inactive Zephyr users when creating in Qase via SCIM. |
+
+**Groups (optional, requires `qase.scim_token`)**
+
+| Key | Description |
+|-----|-------------|
+| `groups.create` | If `true`, create Qase groups via SCIM after user mapping. |
+| `groups.from_user_group_sets` | If `true` (default), one Qase group per Zephyr group found on each user’s `groupSet` from `GET user/filter` (members = mapped Qase users). If no `groupSet` data, falls back to `groups.name`. |
+| `groups.name` | Single “root” migration group name (used when `groupSet` is empty or when `from_user_group_sets` is `false`). Members are users in the SCIM `active_ids` list from the user step. |
+| `groups.name_prefix` | Optional string prepended to each group title created from `groupSet`. |
+
+**Zephyr Enterprise: where groups come from**
+
+1. **Internal groups on users (default path):** `GET …/user/filter?includeDashboardUser=true` returns users with a `groupSet` array (`id`, `name`, etc.). The migrator unions members and creates matching groups in Qase.
+2. **LDAP/Crowd directory groups:** SmartBear documents `GET {server}/flex/services/rest/v3/externalGroup/search?name=&pagesize=` (optional `name` substring). This repo exposes it as `ZephyrEnterpriseService.search_external_groups` for custom tooling; the migrator does not import LDAP-only groups without membership on users.
 
 **Zephyr Enterprise API**
 
@@ -123,13 +147,17 @@ This is blocking I/O, not an infinite loop. Tuning `attachment_list_read_timeout
 
 Runs are optional: set `migration.import_runs` to `false` to skip.
 
-Executions are usually fetched per release via **`advancesearch?entitytype=execution&releaseid=…`** (configurable). After bulk results are uploaded, runs that should be **completed** are finalized with **`POST /v1/run/{code}/{id}/complete`** (Qase expects this separate from create-time flags).
+Executions are usually fetched per release via **`advancesearch?entitytype=execution&releaseid=…`** (configurable). After bulk results are uploaded, runs that should be **completed** are finalized with **`POST /v1/run/{code}/{id}/complete`** (Qase expects this separate from create-time flags). Completion calls for a release are run **in parallel** after all bulks for that release.
+
+**Performance tips:** With `runs.zephyr_run_group_by` set to **`release`**, the importer skips `GET cycle/release/...` (only needed for cycle/phase titles). Raising **`runs.page_size`** or **`runs.advancesearch_max_results`** cuts Zephyr paging round-trips on large execution sets (if your server accepts larger pages). **`runs.qase_parallel_run_groups`** controls how many Qase runs are created + bulk-uploaded **at the same time** (default **8**); lower it if you hit Qase rate limits or odd client errors.
 
 | Key | Description |
 |-----|-------------|
+| `runs.qase_parallel_run_groups` | Max concurrent Qase `create_run` + bulk results per release (default **8**, max **64**). Set **1** to force strictly sequential uploads. |
 | `runs.zephyr_execution_fetch` | Default `advancesearch`; other modes may be available for specific servers. |
-| `runs.zephyr_run_group_by` | Default `cycle_phase`; groups executions into multiple Qase runs per release. |
+| `runs.zephyr_run_group_by` | Default `cycle_phase`; groups executions into multiple Qase runs per release. Use `release` for one run per release and faster import when you do not need cycle/phase in titles. |
 | `runs.page_size` | Page size for execution fetch (default 100). |
+| `runs.advancesearch_max_results` | Optional; overrides the advancesearch page size (minimum 1). If unset, uses `max(page_size, 100)` per page. |
 | `runs.created_after` | Optional Unix timestamp; filter executions before import. |
 | `runs.zephyr_untested_execution_status_ids` | Optional list of raw Zephyr execution status ids that mean “not executed yet” for completion logic. |
 | `runs.log_zephyr_executions` | Log raw execution JSON for debugging. |

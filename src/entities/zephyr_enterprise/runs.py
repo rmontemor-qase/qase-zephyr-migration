@@ -2,11 +2,15 @@ import asyncio
 import datetime
 import html
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings, ConfigManager as Config, Pools
+
+
+def _ms_since(t0: float) -> float:
+    return (time.perf_counter() - t0) * 1000.0
 
 
 def _unwrap_releases_list(raw) -> List[dict]:
@@ -128,6 +132,86 @@ def _zephyr_execution_keeps_qase_run_open(
     if (status_map or {}).get(s) == "in_progress":
         return True
     return False
+
+
+def _cycle_id_for_run_title_prefetch(
+    key: tuple,
+    sample_ex: Optional[dict],
+    group_by: str,
+) -> Optional[int]:
+    """Cycle id used for ``GET cycle/{{id}}`` in title resolution (for parallel prefetch)."""
+    gb = (group_by or "cycle_phase").strip().lower()
+    if gb == "release":
+        return None
+    cycle_id = None
+    if key and key[0] == "cyc":
+        _, ci, _ = key
+        try:
+            cycle_id = int(ci) if ci else None
+        except (TypeError, ValueError):
+            cycle_id = None
+    if sample_ex and isinstance(sample_ex, dict):
+        if not cycle_id:
+            cid = sample_ex.get("cycleId")
+            if cid is None and isinstance(sample_ex.get("cycle"), dict):
+                cid = sample_ex["cycle"].get("id")
+            if cid is not None:
+                try:
+                    cycle_id = int(cid)
+                except (TypeError, ValueError):
+                    pass
+    if cycle_id is not None and cycle_id > 0:
+        return cycle_id
+    return None
+
+
+def _zephyr_execution_tester_id(ex: dict) -> int:
+    """Resolve Zephyr user id who executed / owns the result (field names vary by API payload)."""
+    if not isinstance(ex, dict):
+        return 0
+    ltr = ex.get("lastTestResult") if isinstance(ex.get("lastTestResult"), dict) else {}
+    for v in (
+        ex.get("testerId"),
+        ex.get("executedBy"),
+        ex.get("executedById"),
+        ex.get("assigneeId"),
+        ex.get("assignedTo"),
+        ex.get("assignmentUserId"),
+        ex.get("userId"),
+        ltr.get("testerId"),
+        ltr.get("executedBy"),
+        ltr.get("executedById"),
+        ltr.get("userId"),
+    ):
+        if v is None:
+            continue
+        try:
+            i = int(v)
+            if i > 0:
+                return i
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def _qase_run_author_zephyr_id(canonical_rows: List[dict], ex_rows: List[dict]) -> int:
+    """Zephyr user id for Qase ``run.author_id``: majority tester in final rows, else first execution row."""
+    counts: Counter = Counter()
+    for r in canonical_rows:
+        try:
+            zid = int(r.get("created_by") or 0)
+        except (TypeError, ValueError):
+            zid = 0
+        if zid > 0:
+            counts[zid] += 1
+    if counts:
+        zid, _n = counts.most_common(1)[0]
+        return int(zid)
+    for ex in ex_rows or []:
+        t = _zephyr_execution_tester_id(ex if isinstance(ex, dict) else {})
+        if t > 0:
+            return t
+    return 0
 
 
 def _latest_result_row_per_zephyr_test_id(results_payload: List[dict]) -> List[dict]:
@@ -544,7 +628,14 @@ class Runs:
         )
         if want_search and mode != "cycle" and mode != "release":
             fr = 0
-            mr = max(rp, 100) if page_size > 0 else 100
+            adv_cap = self.config.get("runs.advancesearch_max_results")
+            if adv_cap is not None:
+                try:
+                    mr = max(int(adv_cap), 1)
+                except (TypeError, ValueError):
+                    mr = max(rp, 100) if page_size > 0 else 100
+            else:
+                mr = max(rp, 100) if page_size > 0 else 100
             stotal = 0
             while True:
                 batch = await self.pools.source(
@@ -607,7 +698,6 @@ class Runs:
         page_size = int(self.config.get("runs.page_size", 100) or 100)
         if page_size < 0:
             page_size = 0
-        default_author = int(self.config.get("users.default") or 1)
 
         for rel in releases:
             rid = rel.get("id")
@@ -619,21 +709,50 @@ class Runs:
             except (TypeError, ValueError):
                 continue
 
-            cycles_for_rel = await self.pools.source(
-                self.zephyr.get_cycles_for_release, zpid, rid_int
-            )
-            self._release_phase_labels = _phase_labels_from_cycles_list(
-                cycles_for_rel if isinstance(cycles_for_rel, list) else []
-            )
-
+            group_by = (self.config.get("runs.zephyr_run_group_by") or "cycle_phase").strip().lower()
             milestone_id = None
             mm = self.mappings.milestones.get(code, {})
             if mm:
                 milestone_id = mm.get(rid_int, mm.get(rid))
 
-            executions, fetch_summary = await self._gather_executions_for_release(
-                code, zpid, rid_int, page_size
-            )
+            # ``release`` grouping does not need cycle/phase labels — skip an extra Zephyr round-trip.
+            if group_by == "release":
+                self._release_phase_labels = {}
+                t0 = time.perf_counter()
+                executions, fetch_summary = await self._gather_executions_for_release(
+                    code, zpid, rid_int, page_size
+                )
+                self.logger.log(
+                    f"[{code}][Runs] Release {rname!r} (id={rid}): "
+                    f"execution fetch only — {_ms_since(t0):.0f}ms ({fetch_summary})"
+                )
+            else:
+                async def _timed_cycles():
+                    t0 = time.perf_counter()
+                    raw = await self.pools.source(
+                        self.zephyr.get_cycles_for_release, zpid, rid_int
+                    )
+                    return raw, _ms_since(t0)
+
+                async def _timed_executions():
+                    t0 = time.perf_counter()
+                    out = await self._gather_executions_for_release(
+                        code, zpid, rid_int, page_size
+                    )
+                    return out, _ms_since(t0)
+
+                (cycles_raw, ms_cycles), ((executions, fetch_summary), ms_exec) = await asyncio.gather(
+                    _timed_cycles(),
+                    _timed_executions(),
+                )
+                self.logger.log(
+                    f"[{code}][Runs] Release {rname!r} (id={rid}): "
+                    f"Zephyr parallel fetch — get_cycles_for_release={ms_cycles:.0f}ms, "
+                    f"executions ({fetch_summary})={ms_exec:.0f}ms "
+                    f"(wall-clock ≈ max of the two)"
+                )
+                cycles_for_rel = cycles_raw if isinstance(cycles_raw, list) else []
+                self._release_phase_labels = _phase_labels_from_cycles_list(cycles_for_rel)
 
             if not executions:
                 self.logger.log(
@@ -674,12 +793,32 @@ class Runs:
                     if not executions:
                         continue
 
-            group_by = (self.config.get("runs.zephyr_run_group_by") or "cycle_phase").strip().lower()
             run_groups = _bucket_executions_by_zephyr_run(executions, group_by)
             self.logger.log(
                 f"[{code}][Runs] Release {rname!r} (id={rid}): "
                 f"{len(run_groups)} Qase run(s) from Zephyr (runs.zephyr_run_group_by={group_by!r})"
             )
+
+            prefetch_ids: Set[int] = set()
+            for gk, rows in run_groups:
+                ex0 = rows[0] if rows else None
+                pc = _cycle_id_for_run_title_prefetch(gk, ex0, group_by)
+                if pc is not None:
+                    prefetch_ids.add(pc)
+            if prefetch_ids:
+                await asyncio.gather(
+                    *[self._get_zephyr_cycle_detail(cid) for cid in prefetch_ids]
+                )
+
+            pending_complete: List[dict] = []
+            merged_result_statuses = {
+                **(self.mappings.result_statuses or {}),
+                **{str(k): v for k, v in status_map.items()},
+            }
+            parallel_run_groups = max(
+                1, min(64, int(self.config.get("runs.qase_parallel_run_groups", 8) or 8))
+            )
+            run_jobs: List[dict] = []
 
             for gi, (_gkey, ex_rows) in enumerate(run_groups):
                 results_payload: List[dict] = []
@@ -741,16 +880,7 @@ class Runs:
                             comment = html.unescape(v.strip())
                             break
 
-                    tester = ltr.get("testerId") if isinstance(ltr, dict) else None
-                    if tester is None:
-                        tester = ex.get("testerId") or ex.get("executedBy")
-
-                    created_by = 0
-                    if tester is not None:
-                        try:
-                            created_by = int(tester)
-                        except (TypeError, ValueError):
-                            created_by = 0
+                    created_by = _zephyr_execution_tester_id(ex)
 
                     results_payload.append(
                         {
@@ -815,6 +945,7 @@ class Runs:
                     ex_rows[0] if ex_rows else None,
                 )
                 canonical_rows = _latest_result_row_per_zephyr_test_id(results_payload)
+                run_zephyr_author = _qase_run_author_zephyr_id(canonical_rows, ex_rows)
                 has_open_execution = any(
                     _zephyr_execution_keeps_qase_run_open(
                         r.get("status_id"),
@@ -831,72 +962,111 @@ class Runs:
                     "completed_on": z_on,
                     # Completion is applied via POST /run/{code}/{id}/complete after bulk results.
                     "is_completed": False,
-                    "author_id": default_author,
+                    "author_id": self.mappings.get_user_id(run_zephyr_author),
                 }
-
-                qase_run_id = await self.pools.qs(
-                    self.qase.create_run,
-                    run_dict,
-                    code,
-                    qase_case_ids,
-                    milestone_id,
-                )
-                if not qase_run_id:
-                    self.logger.log(
-                        f"[{code}][Runs] create_run failed for {run_title!r}",
-                        "error",
-                    )
-                    continue
 
                 cases_map = {
                     ztid: int(tc_map[ztid]) for ztid in set(r["test_id"] for r in results_payload)
                 }
-
-                rs_prev = dict(self.mappings.result_statuses or {})
-                self.mappings.result_statuses = {
-                    **rs_prev,
-                    **{str(k): v for k, v in status_map.items()},
-                }
-                complete_ok: Optional[bool] = None
-                try:
-                    await self.pools.qs(
-                        self.qase.send_bulk_results,
-                        run_dict,
-                        results_payload,
-                        qase_run_id,
-                        code,
-                        self.mappings,
-                        cases_map,
-                    )
-                    if should_complete:
-                        complete_ok = bool(
-                            await self.pools.qs(
-                                self.qase.complete_run,
-                                code,
-                                qase_run_id,
-                            )
-                        )
-                        if not complete_ok:
-                            self.logger.log(
-                                f"[{code}][Runs] Run {qase_run_id}: "
-                                f"POST /run/{code}/{qase_run_id}/complete failed — run may stay open in Qase",
-                                "warning",
-                            )
-                finally:
-                    self.mappings.result_statuses = rs_prev
-
-                self.mappings.stats.add_entity_count(code, "runs", "qase", 1)
-                if not should_complete:
-                    state = "in progress"
-                elif complete_ok is True:
-                    state = "completed (POST /run/.../complete)"
-                elif complete_ok is False:
-                    state = "complete endpoint failed"
-                else:
-                    state = "complete not invoked"
-                self.logger.log(
-                    f"[{code}][Runs] Run {qase_run_id} ← {run_title!r}: "
-                    f"{len(results_payload)} result(s), {len(qase_case_ids)} case(s) in run — {state}"
+                run_jobs.append(
+                    {
+                        "run_dict": run_dict,
+                        "results_payload": results_payload,
+                        "qase_case_ids": qase_case_ids,
+                        "cases_map": cases_map,
+                        "should_complete": should_complete,
+                        "run_title": run_title,
+                    }
                 )
+
+            if run_jobs:
+                sem = asyncio.Semaphore(parallel_run_groups)
+
+                async def _upload_one_run(job: dict):
+                    async with sem:
+                        qid = await self.pools.qs(
+                            self.qase.create_run,
+                            job["run_dict"],
+                            code,
+                            job["qase_case_ids"],
+                            milestone_id,
+                        )
+                        if not qid:
+                            return {"ok": False, "job": job}
+                        await self.pools.qs(
+                            self.qase.send_bulk_results,
+                            job["run_dict"],
+                            job["results_payload"],
+                            qid,
+                            code,
+                            self.mappings,
+                            job["cases_map"],
+                            merged_result_statuses,
+                        )
+                        return {"ok": True, "job": job, "qase_run_id": int(qid)}
+
+                upload_results = await asyncio.gather(
+                    *[_upload_one_run(j) for j in run_jobs],
+                    return_exceptions=True,
+                )
+                for up in upload_results:
+                    if isinstance(up, BaseException):
+                        self.logger.log(
+                            f"[{code}][Runs] parallel run upload error: {up!r}",
+                            "error",
+                        )
+                        continue
+                    if not up.get("ok"):
+                        self.logger.log(
+                            f"[{code}][Runs] create_run failed for {up['job']['run_title']!r}",
+                            "error",
+                        )
+                        continue
+                    job = up["job"]
+                    qase_run_id = up["qase_run_id"]
+                    self.mappings.stats.add_entity_count(code, "runs", "qase", 1)
+                    if not job["should_complete"]:
+                        self.logger.log(
+                            f"[{code}][Runs] Run {qase_run_id} ← {job['run_title']!r}: "
+                            f"{len(job['results_payload'])} result(s), {len(job['qase_case_ids'])} case(s) in run — in progress"
+                        )
+                    else:
+                        pending_complete.append(
+                            {
+                                "run_id": int(qase_run_id),
+                                "title": job["run_title"],
+                                "n_res": len(job["results_payload"]),
+                                "n_cases": len(job["qase_case_ids"]),
+                            }
+                        )
+
+            if pending_complete:
+                comp_results = await asyncio.gather(
+                    *[
+                        self.pools.qs(self.qase.complete_run, code, p["run_id"])
+                        for p in pending_complete
+                    ],
+                    return_exceptions=True,
+                )
+                for p, ok in zip(pending_complete, comp_results):
+                    if isinstance(ok, BaseException):
+                        self.logger.log(
+                            f"[{code}][Runs] Run {p['run_id']} ← {p['title']!r}: "
+                            f"{p['n_res']} result(s), {p['n_cases']} case(s) in run — "
+                            f"POST /run/{code}/{p['run_id']}/complete error: {ok!r}",
+                            "error",
+                        )
+                        continue
+                    if ok:
+                        state = "completed (POST /run/.../complete)"
+                    else:
+                        state = (
+                            "complete endpoint failed (run may stay open in Qase — "
+                            f"POST /run/{code}/{p['run_id']}/complete)"
+                        )
+                    self.logger.log(
+                        f"[{code}][Runs] Run {p['run_id']} ← {p['title']!r}: "
+                        f"{p['n_res']} result(s), {p['n_cases']} case(s) in run — {state}"
+                    )
 
         return self.mappings

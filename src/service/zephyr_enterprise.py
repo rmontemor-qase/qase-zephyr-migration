@@ -46,6 +46,10 @@ class ZephyrEnterpriseService:
     
     def get_users(self):
         return self.repository.get_users()
+
+    def search_external_groups(self, name: str = "", pagesize: int = 100):
+        """See :meth:`ZephyrEnterpriseApiRepository.search_external_groups`."""
+        return self.repository.search_external_groups(name, pagesize)
     
     def get_case_custom_fields(self):
         return self.repository.get_case_custom_fields()
