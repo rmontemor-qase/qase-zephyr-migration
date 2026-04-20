@@ -326,6 +326,69 @@ class Cases:
                 out[idx] = detail
         return out
 
+    async def _prefetch_zephyr_teststep_rows(
+        self, code: str, suite_id: int, cases: List
+    ) -> List[List[dict]]:
+        """One ``GET testcase/{id}/teststep`` per case, fan-out over the source pool.
+
+        The testcase detail endpoint on recent Zephyr Enterprise builds omits
+        the step array entirely, so without this prefetch every case whose
+        step list is not embedded in the tree row ends up with ``steps=[]``
+        (previously masked only for a few legacy single-version cases where
+        the externalId fallback happened to populate something).
+
+        We key the request on the **inner** ``testcase.id`` from the tree
+        row: passing the tree-node / TCRTT id (``case['id']``) returns an
+        empty body or HTTP 500 on this endpoint.
+        """
+        n = len(cases)
+        out: List[List[dict]] = [[] for _ in range(n)]
+        if not bool(self.config.get("migration.fetch_zephyr_testcase_teststep", True)):
+            return out
+
+        jobs: List[tuple] = []
+        for i, case in enumerate(cases):
+            if not isinstance(case, dict):
+                continue
+            tc0 = case.get("testcase") or {}
+            if not isinstance(tc0, dict):
+                continue
+            raw_id = tc0.get("id")
+            if raw_id is None:
+                continue
+            try:
+                tcid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            jobs.append((i, tcid))
+
+        if not jobs:
+            return out
+
+        self.logger.log(
+            f'[{code}][Tests] Suite {suite_id}: prefetch Zephyr testcase teststep for '
+            f'{len(jobs)}/{n} case(s) (manual steps endpoint)'
+        )
+
+        async def fetch_steps(idx: int, tcid: int):
+            try:
+                rows = await self.pools.source(
+                    self.zephyr.get_testcase_teststep, tcid
+                )
+            except Exception as e:
+                self.logger.log(
+                    f'[{code}][Tests] teststep fetch failed idx={idx} testcase_id={tcid}: {e}',
+                    "warning",
+                )
+                return idx, []
+            return idx, rows or []
+
+        pairs = await asyncio.gather(*[fetch_steps(i, tcid) for i, tcid in jobs])
+        for idx, rows in pairs:
+            if isinstance(rows, list):
+                out[idx] = [r for r in rows if isinstance(r, dict)]
+        return out
+
     async def _prefetch_zephyr_attachment_lists(
         self, code: str, suite_id: int, cases: List
     ) -> List:
@@ -572,6 +635,7 @@ class Cases:
             code, suite_id, cases
         )
         detail_by_idx = await self._prefetch_zephyr_testcase_details(code, suite_id, cases)
+        teststep_by_idx = await self._prefetch_zephyr_teststep_rows(code, suite_id, cases)
 
         for i, case in enumerate(cases):
             attachment_import: Optional[_ZephyrAttachmentImport] = None
@@ -635,16 +699,20 @@ class Cases:
                     )
             try:
                 case_eff = case
-                if (
-                    isinstance(case, dict)
-                    and detail_by_idx[i] is not None
-                ):
+                ts_rows = teststep_by_idx[i] if i < len(teststep_by_idx) else []
+                detail_payload = detail_by_idx[i] if i < len(detail_by_idx) else None
+                if isinstance(case, dict) and (detail_payload is not None or ts_rows):
                     tc_base = dict(case.get("testcase") or {})
-                    tc_m = self._merge_tc_with_detail_payload(tc_base, detail_by_idx[i])
+                    if detail_payload is not None:
+                        tc_base = self._merge_tc_with_detail_payload(tc_base, detail_payload)
+                    if ts_rows:
+                        # Win over any legacy step array — the dedicated step
+                        # endpoint is authoritative for this Zephyr build.
+                        tc_base["_zephyr_teststep_rows"] = list(ts_rows)
                     case_eff = {
                         **case,
-                        "testcase": tc_m,
-                        "_zephyr_detail_prefetched": True,
+                        "testcase": tc_base,
+                        "_zephyr_detail_prefetched": detail_payload is not None,
                     }
                 results.append(
                     self._prepare_case(case_eff, suite_id, attachment_import=attachment_import)
@@ -698,6 +766,10 @@ class Cases:
                         "expected",
                         "result",
                         "expectedOutcome",
+                        "data",
+                        "testData",
+                        "inputData",
+                        "stepData",
                     ):
                         x = row.get(k)
                         if isinstance(x, str) and x.strip():
@@ -1068,7 +1140,12 @@ class Cases:
         "postcondition",
         "post_conditions",
     )
+    # ``_zephyr_teststep_rows`` is injected from ``GET testcase/{id}/teststep``
+    # (see :meth:`_prefetch_zephyr_teststep_rows`). Keep it first so any legacy
+    # step list that might exist in tree/detail is only consulted when the
+    # dedicated step endpoint has nothing to offer.
     _ZEPHYR_STEP_LIST_KEYS = (
+        "_zephyr_teststep_rows",
         "manualTestSteps",
         "manualTeststeps",
         "testSteps",
@@ -1144,8 +1221,18 @@ class Cases:
         return "", ""
 
     def _zephyr_step_action_expected(self, row: dict) -> tuple:
+        """Return ``(action, expected, data)`` from a Zephyr manual-step row.
+
+        ``data`` matches the Zephyr UI "Test Data" column (``step.data`` on the
+        ``/testcase/{id}/teststep`` endpoint) and is passed through to Qase's
+        ``TestStepCreate.data`` so step inputs stop getting silently dropped.
+        Older call sites that only unpack two values still work with Python's
+        star-unpacking (``a, e = ...``) because tuples of length 3 destructure
+        to two names with a trailing ``ValueError``; callers here always use
+        three-name unpacking. Legacy fallback keys are preserved.
+        """
         if not isinstance(row, dict):
-            return "", ""
+            return "", "", ""
         action = self._coerce_text_value(
             row.get("step")
             or row.get("description")
@@ -1164,7 +1251,13 @@ class Cases:
             or row.get("result")
             or row.get("expectedOutcome")
         )
-        return action, expected
+        data = self._coerce_text_value(
+            row.get("data")
+            or row.get("testData")
+            or row.get("inputData")
+            or row.get("stepData")
+        )
+        return action, expected, data
 
     def _extract_zephyr_steps(
         self,
@@ -1187,25 +1280,29 @@ class Cases:
         hm = fid_to_hash or {}
         lm = fid_to_label or {}
         for row in rows_raw:
-            action, expected = self._zephyr_step_action_expected(row)
+            action, expected, data = self._zephyr_step_action_expected(row)
             if m or hm or lm:
                 action, ha = replace_zephyr_flex_urls_in_text(action, m, hm, lm)
                 expected, he = replace_zephyr_flex_urls_in_text(expected, m, hm, lm)
+                data, hd = replace_zephyr_flex_urls_in_text(data, m, hm, lm)
                 if inline_hash_collector is not None:
                     inline_hash_collector.extend(ha)
                     inline_hash_collector.extend(he)
+                    inline_hash_collector.extend(hd)
             action = self._maybe_strip_html(action)
             expected = self._maybe_strip_html(expected)
-            if action or expected:
+            data = self._maybe_strip_html(data)
+            if action or expected or data:
                 if not action:
                     action = "—"
-                steps.append(
-                    TestStepCreate(
-                        action=action,
-                        expected_result=expected or "",
-                        position=pos,
-                    )
-                )
+                step_kwargs = {
+                    "action": action,
+                    "expected_result": expected or "",
+                    "position": pos,
+                }
+                if data:
+                    step_kwargs["data"] = data
+                steps.append(TestStepCreate(**step_kwargs))
                 pos += 1
         if steps:
             return steps

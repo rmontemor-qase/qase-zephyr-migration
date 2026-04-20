@@ -443,6 +443,46 @@ class ZephyrEnterpriseApiRepository:
                 continue
         return None
 
+    def get_testcase_teststep(self, testcase_id: int) -> list:
+        """Manual test-step rows for a testcase (Zephyr UI: Test Case → Test Steps).
+
+        ``GET /flex/services/rest/latest/testcase/{id}/teststep`` → Zephyr returns
+        ``{id, tcId, maxId, steps: [...], testcaseVersionId, ...}``. Each step row
+        has ``step`` (action), ``data`` (input), ``result`` (expected), ``orderId``.
+
+        Important: pass the base ``testcase.id`` from the tree payload's inner
+        ``testcase`` dict, **not** the tree-node / TCRTT id. Tree-node ids often
+        return HTTP 204 (no content) or 500 — both silently swallowed here so a
+        missing step-collection never breaks import. The legacy testcase-detail
+        endpoint does not include step arrays at all, which is why steps were
+        previously absent for any case whose ``testcase.id`` differs from the
+        tree-node id (e.g. multi-version cases).
+
+        ``max_retries=0`` is deliberate: :class:`ZephyrEnterpriseApiClient.send_request`
+        loops on anything with ``status_code > 201`` (including 204), sleeping
+        ``backoff_factor * 2**attempt`` between tries. With the default
+        ``backoff_factor=5`` and ``max_retries=7`` that would stall the import
+        for ≈21 min per empty step collection; a single pass is enough here.
+        """
+        try:
+            tcid = int(testcase_id)
+        except (TypeError, ValueError):
+            return []
+        try:
+            raw = self.client.get(
+                f"testcase/{tcid}/teststep",
+                max_retries=0,
+                backoff_factor=0,
+            )
+        except APIError:
+            return []
+        if not isinstance(raw, dict):
+            return []
+        rows = raw.get("steps")
+        if not isinstance(rows, list):
+            return []
+        return [r for r in rows if isinstance(r, dict)]
+
     def try_fetch_testcase_attachments(self, item_id: int):
         """Returns ``(uri, raw_dict)`` for diagnostics, or ``(None, None)`` when no rows.
 

@@ -675,58 +675,65 @@ class QaseService:
 
         if results:
             for result in results:
-                # Zephyr uses string "3" for in-progress; ``!= 3`` missed str and sent bogus rows.
-                if str(result.get("status_id", "")).strip() != "3":
-
-                    elapsed = 0
-                    if 'elapsed' in result and result['elapsed']:
-                        if type(result['elapsed']) is str:
-                            elapsed = self.convert_to_seconds(result['elapsed'])
-                        else:
-                            elapsed = int(result['elapsed'])
-
-                    if 'created_on' in result and result['created_on']:
-                        start_time = result['created_on'] - elapsed
-                        if start_time < tr_run['created_on']:
-                            start_time = tr_run['created_on']
+                # Drop rows that map to ``in_progress`` or ``untested`` — those leave the case
+                # as Untested in the Qase run UI (no result row created) and let
+                # ``_zephyr_execution_keeps_qase_run_open`` keep the run open.
+                _raw_sid = str(result.get("status_id", "")).strip()
+                _mapped = (sts or {}).get(_raw_sid)
+                if _mapped in ("in_progress", "untested"):
+                    continue
+                if _mapped is None and _raw_sid == "3":
+                    # Backwards-compat: if no mapping is present, "3" is the historical
+                    # in-progress raw id and was always skipped.
+                    continue
+                elapsed = 0
+                if 'elapsed' in result and result['elapsed']:
+                    if type(result['elapsed']) is str:
+                        elapsed = self.convert_to_seconds(result['elapsed'])
                     else:
+                        elapsed = int(result['elapsed'])
+
+                if 'created_on' in result and result['created_on']:
+                    start_time = result['created_on'] - elapsed
+                    if start_time < tr_run['created_on']:
                         start_time = tr_run['created_on']
+                else:
+                    start_time = tr_run['created_on']
 
-                    if result['test_id'] in cases_map:
-                        status = 'skipped'
-                        if ("status_id" in result
-                            and result["status_id"] is not None
-                                and result["status_id"] in sts
-                            and sts[result["status_id"]]
-                            ):
-                            status = sts[result["status_id"]]
-                        data = {
-                            "case_id": cases_map[result['test_id']],
-                            "status": status,
-                            "time_ms": elapsed*1000,  # converting to milliseconds
-                            "comment": str(result['comment'])
-                        }
+                if result['test_id'] in cases_map:
+                    status = 'skipped'
+                    if ("status_id" in result
+                        and result["status_id"] is not None
+                            and result["status_id"] in sts
+                        and sts[result["status_id"]]
+                        ):
+                        status = sts[result["status_id"]]
+                    data = {
+                        "case_id": cases_map[result['test_id']],
+                        "status": status,
+                        "time_ms": elapsed*1000,  # converting to milliseconds
+                        "comment": str(result['comment'])
+                    }
 
-                        if 'attachments' in result and len(result['attachments']) > 0:
-                            data['attachments'] = result['attachments']
+                    if 'attachments' in result and len(result['attachments']) > 0:
+                        data['attachments'] = result['attachments']
 
-                        if start_time:
-                            data['start_time'] = start_time
+                    if start_time:
+                        data['start_time'] = start_time
 
-                        #if (result['defects']):
-                            #self.defects.append({"case_id": result["case_id"],"defects": result['defects'],"run_id": qase_run_id})
+                    #if (result['defects']):
+                        #self.defects.append({"case_id": result["case_id"],"defects": result['defects'],"run_id": qase_run_id})
 
-                        # Always map Zephyr user id → Qase author (``if created_by`` skipped id 0 before).
-                        try:
-                            z_uid = int(result.get("created_by") or 0)
-                        except (TypeError, ValueError):
-                            z_uid = 0
-                        data["author_id"] = mappings.get_user_id(z_uid)
+                    try:
+                        z_uid = int(result.get("created_by") or 0)
+                    except (TypeError, ValueError):
+                        z_uid = 0
+                    data["author_id"] = mappings.get_user_id(z_uid)
 
-                        if 'custom_step_results' in result and result['custom_step_results']:
-                            data['steps'] = self.prepare_result_steps(result['custom_step_results'], sts)
+                    if 'custom_step_results' in result and result['custom_step_results']:
+                        data['steps'] = self.prepare_result_steps(result['custom_step_results'], sts)
 
-                        res.append(data)
+                    res.append(data)
 
             if len(res) > 0:
                 api_results = ResultsApi(self.client)

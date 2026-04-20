@@ -124,6 +124,9 @@ class ZephyrEnterpriseService:
     def get_testcase_detail(self, testcase_version_id: int):
         return self.repository.get_testcase_detail(testcase_version_id)
 
+    def get_testcase_teststep(self, testcase_id: int):
+        return self.repository.get_testcase_teststep(testcase_id)
+
     def try_fetch_testcase_attachments(self, item_id: int):
         return self.repository.try_fetch_testcase_attachments(item_id)
 

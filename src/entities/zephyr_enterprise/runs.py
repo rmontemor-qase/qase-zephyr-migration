@@ -135,7 +135,7 @@ def _zephyr_execution_keeps_qase_run_open(
         s = str(status_id).strip()
     if s in untested_raw_ids:
         return True
-    if (status_map or {}).get(s) == "in_progress":
+    if (status_map or {}).get(s) in ("in_progress", "untested"):
         return True
     return False
 
@@ -462,8 +462,11 @@ class Runs:
         "2": "failed",
         "3": "in_progress",
         "4": "blocked",
-        "0": "skipped",
-        "5": "skipped",
+        # Zephyr "Unexecuted" (0) and the legacy "5" slot: treated the same as in_progress —
+        # the result row is dropped from the Qase bulk (case stays Untested in the run UI)
+        # and the Qase run is left open instead of being marked completed.
+        "0": "untested",
+        "5": "untested",
     }
 
     def __init__(
