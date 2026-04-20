@@ -84,12 +84,8 @@ Minimal shape:
 |-----|-------------|
 | `zephyr_enterprise.api.host` | Server root only (no `/flex/html5` UI path). |
 | `zephyr_enterprise.api.token` | API token. |
-| `zephyr_enterprise.api.connect_timeout` / `read_timeout` | Optional; HTTP timeouts for most REST calls (defaults: 30s connect, 120s read). |
-| `zephyr_enterprise.api.attachment_list_read_timeout` | Optional (default **45**); read timeout **only** for small `attachment/list` JSON. Keeps a slow Zephyr node from stalling the whole run when the global read timeout is large. |
-| `zephyr_enterprise.api.attachment_list_max_retries` | Optional (default **2**); retries for those list calls only. |
-| `zephyr_enterprise.api.attachment_list_backoff_factor` | Optional (default **1**); backoff base for list retries. |
-| `zephyr_enterprise.api.use_v3_attachment_list` | Optional (default **true**); use `GET .../flex/services/rest/v3/attachment?...` before legacy `latest/attachment/list`. |
-| `zephyr_enterprise.api.attachment_v3_path` | Optional; path under the host for that v3 endpoint (default `flex/services/rest/v3/attachment`). |
+| *(HTTP timeouts)* | Fixed in code (`ZephyrEnterpriseApiClient`): **30s** connect and **120s** read for most calls; small `attachment/list` JSON uses a **45s** read cap with **2** retries (not configurable via `config.json`). |
+| *(attachments)* | Case files are resolved by calling the standard v3 `.../flex/services/rest/v3/attachment?...` endpoint (same as the UI), then merging legacy `latest/attachment/list` URLs — not configurable. |
 
 **Projects**
 
@@ -110,15 +106,15 @@ You can pass another config path as the first argument, or set `QASE_CONFIG_FILE
 
 ## Case attachments (what runs and why it can feel slow)
 
-With `migration.import_case_attachments` and `migration.import_description_embedded_files` enabled, each test case typically runs **in order**:
+For each test case, attachment handling typically runs **in order**:
 
-1. **Zephyr** — `GET {host}/flex/services/rest/v3/attachment?itemid=…&type=testcase` (and related types), then legacy `GET …/attachment/list?…` if needed. Slow runs are often waiting on these small JSON calls until the read timeout.
+1. **Zephyr** — `GET {host}/flex/services/rest/v3/attachment?itemid=…&type=testcase` (and related types), then legacy `GET …/attachment/list?…` if needed. Slow runs are often waiting on these small JSON calls until the read timeout. Individual files larger than **32 MiB** are skipped (logged as a warning) so the migrator does not buffer huge downloads or hit upload limits.
 2. **Zephyr** — For each file: `GET {host}/flex/download?…fileId=…` (binary).
 3. **Qase** — Upload attachments, then case bulk payloads include attachment hashes.
 
-This is blocking I/O, not an infinite loop. Tuning `attachment_list_read_timeout` and `attachment_list_max_retries` bounds attachment-list waits; large downloads still use `read_timeout`.
+This is blocking I/O, not an infinite loop. Attachment-list requests use a shorter read timeout than large binary downloads so one slow JSON endpoint cannot stall the whole run.
 
-**Performance:** Suite batches prefetch `attachment/list` calls **in parallel** (bounded by `migration.zephyr_source_pool_workers`). Per-case file downloads can run in parallel on the Zephyr pool; Qase uploads stay sequential for rate limits.
+**Performance:** Suite batches prefetch `attachment/list` calls **in parallel** (fixed **16** threads on the Zephyr HTTP pool — network-bound work, not tied to CPU count). Per-case file downloads can run in parallel on that pool; Qase uploads stay sequential for rate limits.
 
 ---
 
@@ -129,12 +125,12 @@ This is blocking I/O, not an infinite loop. Tuning `attachment_list_read_timeout
 | Zephyr (concept / JSON hints) | Qase bulk field | How it is set |
 |------------------------------|-----------------|---------------|
 | Summary / Name | `title` | `testcase.name` |
-| Description | `description` | Several description keys on testcase + node; optional HTML strip |
+| Description | `description` | Several description keys on testcase + node; HTML stripped to plain text |
 | Preconditions | `preconditions` | `preCondition`, `preConditions`, … |
 | Postconditions | `postconditions` | `postCondition`, … |
 | Test steps | `steps` | `manualTestSteps`, `testSteps`, `steps`, … |
 | Expected result (no structured steps) | `steps` | Tree payloads often omit steps; `GET testcase/{id}` when `fetch_zephyr_detail_for_steps` is on. Fallback: `externalId` split on `;`, or one step from a single value unless `zephyr_external_id_only_when_semicolon` is true. |
-| Priority | `priority` | Detail response when available; map via system fields; optional `zephyr_priority_id_to_qase_id`. |
+| Priority | `priority` | Matched to Qase **system** priorities by id or name when possible. If Zephyr uses different numeric ids or labels, add optional maps under `migration` (see table below: `zephyr_priority_id_to_qase_id`, `zephyr_priority_aliases`). |
 | Status | `status` | `status` / `statusName` or `stateFlag` via `zephyr_state_flag_to_qase_status_slug`. |
 | Component / module | `suite_id` | Zephyr folder / tree → suite map from suite import |
 | Labels / tags | `tags` | `tags`, `labels`, `labelNames` |
@@ -144,8 +140,6 @@ This is blocking I/O, not an infinite loop. Tuning `attachment_list_read_timeout
 ---
 
 ## Runs import (Zephyr executions → Qase runs)
-
-Runs are optional: set `migration.import_runs` to `false` to skip.
 
 Executions are usually fetched per release via **`advancesearch?entitytype=execution&releaseid=…`** (configurable). After bulk results are uploaded, runs that should be **completed** are finalized with **`POST /v1/run/{code}/{id}/complete`** (Qase expects this separate from create-time flags). Completion calls for a release are run **in parallel** after all bulks for that release.
 
@@ -167,18 +161,14 @@ Executions are usually fetched per release via **`advancesearch?entitytype=execu
 
 ## `migration` block (cases and tuning)
 
-Use these keys to tune behavior and logging. Defaults match `examples/config.example.json` where applicable.
+`config.example.json` lists the options most people need. The table below documents **all** supported keys; omitted keys use the built-in defaults (same behavior as before).
 
 | Key | Purpose |
 |-----|---------|
 | `log_zephyr_case_samples_total` | Log truncated JSON for the first N cases per project (`0` = off). Default `3` if omitted. |
 | `log_fetch_testcase_detail_with_samples` | For each sample, also log `GET testcase/{id}`. |
 | `log_probe_attachment_api_on_samples` | Probe attachment list URLs on samples (default off; some servers are slow). |
-| `strip_html_from_description` | Strip HTML from description / preconditions before Qase. |
 | `enrich_case_from_zephyr_detail` | Merge missing fields from detail for every case (extra API calls). |
-| `import_case_attachments` | Fetch Zephyr attachment lists and files (default on). |
-| `import_description_embedded_files` | Migrate `fileId=` references in description HTML (default on). |
-| `import_runs` | Import Zephyr executions as Qase runs and results (default on). |
 | `zephyr_attachment_list_always_fetch` | Always hit attachment list APIs even when tree suggests none. |
 | `zephyr_attachment_extended_list_probe` | Extra list URL probes. |
 | `zephyr_merge_inline_attachment_hashes_into_case` | Merge inline-download hashes into case `attachments` (default off). |
@@ -190,14 +180,12 @@ Use these keys to tune behavior and logging. Defaults match `examples/config.exa
 | `qase_bulk_inject_steps_type_with_attachments` | Inject `steps_type` when `attachments` is non-empty (default on). |
 | `qase_bulk_inject_steps_type_always` | Set `steps_type` on every bulk row (default on). |
 | `qase_bulk_hydrate_case_ids` | Resolve case ids via `GET /case` when bulk response omits ids (default on). |
-| `max_attachment_bytes` | Skip files larger than this (default 32 MiB). |
-| `zephyr_source_pool_workers` | Zephyr HTTP thread pool size (default 16, max 64). |
 | `fetch_zephyr_detail_for_steps` | Parallel `GET testcase/...` before import (default on). |
 | `zephyr_external_id_as_expected_steps` | Derive steps from `externalId` when no step list (default on). |
 | `zephyr_external_id_only_when_semicolon` | Only split `externalId` on `;` (default off). |
-| `zephyr_priority_id_to_qase_id` | Map Zephyr priority id → Qase priority id. |
+| `zephyr_priority_id_to_qase_id` | When Zephyr’s **numeric** priority id (e.g. `5`) is not the same as Qase’s priority id, map each Zephyr id to the Qase id, e.g. `"5": 2`. Omit unless ids disagree. |
 | `zephyr_state_flag_to_qase_status_slug` | Map `stateFlag` to Qase status slug (e.g. `0` → `actual`, `1` → `draft`). |
-| `zephyr_priority_aliases` | Extra text → Qase priority id map. |
+| `zephyr_priority_aliases` | When Zephyr sends a **name** (e.g. `"Major"`) that still does not match Qase after normalization, map that string to a Qase priority **numeric id**, e.g. `"Major": 3`. Omit unless needed. |
 | `zephyr_requirement_ids_as_tags` | Append `req:<id>` tags from `requirementIds` (default off). |
 | `zephyr_qase_case_id_in_request` | Bulk request compatibility / mapping for case ids (default on). |
 

@@ -15,11 +15,14 @@ from .entities.zephyr_enterprise import (
 from .service import QaseService, QaseScimService, ZephyrEnterpriseService
 from .support import ConfigManager, Logger, Mappings, ThrottledThreadPoolExecutor, Pools
 
+# Zephyr work is network I/O–bound (attachment/list prefetch, downloads). Use a fixed pool size
+# like the old default (16); capping by CPU count slowed migrations on multi-core laptops.
+_ZEPHYR_SOURCE_POOL_WORKERS = 16
+
 
 class Importer:
     def __init__(self, config: ConfigManager, logger: Logger) -> None:
-        z_workers = int(config.get("migration.zephyr_source_pool_workers", 16) or 16)
-        z_workers = max(4, min(z_workers, 64))
+        z_workers = _ZEPHYR_SOURCE_POOL_WORKERS
         self.pools = Pools(
             qase_pool=ThrottledThreadPoolExecutor(max_workers=8, requests=250, interval=12),
             source_pool=ThreadPoolExecutor(max_workers=z_workers),

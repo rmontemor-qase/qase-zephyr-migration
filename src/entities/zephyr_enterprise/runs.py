@@ -658,10 +658,6 @@ class Runs:
         code = self.project["code"]
         zpid = self.project["zephyr_id"]
 
-        if not bool(self.config.get("migration.import_runs", True)):
-            self.logger.log(f"[{code}][Runs] Skipped (migration.import_runs is false)")
-            return self.mappings
-
         tc_map: Dict[int, int] = self.mappings.zephyr_tc_id_to_qase_case_id.get(code, {}) or {}
         if not tc_map:
             self.logger.log(

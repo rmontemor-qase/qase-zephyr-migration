@@ -25,6 +25,10 @@ def _normalize_zephyr_base_url(base_url: str) -> str:
     return u
 
 
+# UI-aligned case-tab files; repository also merges legacy ``latest/attachment/list`` URLs.
+_V3_ATTACHMENT_PATH = "flex/services/rest/v3/attachment"
+
+
 class ZephyrEnterpriseApiClient:
     def __init__(
         self,
@@ -38,8 +42,6 @@ class ZephyrEnterpriseApiClient:
         attachment_list_read_timeout=45,
         attachment_list_max_retries=2,
         attachment_list_backoff_factor=1.0,
-        use_v3_attachment_list=True,
-        attachment_v3_path="flex/services/rest/v3/attachment",
         auth_type: str = "bearer",
         basic_username: str = None,
         basic_password: str = None,
@@ -76,10 +78,7 @@ class ZephyrEnterpriseApiClient:
         self.attachment_list_read_timeout = float(attachment_list_read_timeout)
         self.attachment_list_max_retries = int(attachment_list_max_retries)
         self.attachment_list_backoff_factor = float(attachment_list_backoff_factor)
-        self.use_v3_attachment_list = bool(use_v3_attachment_list)
-        self.attachment_v3_path = (attachment_v3_path or "flex/services/rest/v3/attachment").strip(
-            "/"
-        )
+        self.attachment_v3_path = _V3_ATTACHMENT_PATH.strip("/")
 
     def fetch_v3_attachment_list(self, item_id: int, item_type: str = "testcase"):
         """GET ``/flex/services/rest/v3/attachment?itemid=&type=`` — returns a bare JSON array.
@@ -87,8 +86,6 @@ class ZephyrEnterpriseApiClient:
         Zephyr UI uses this (not ``.../latest/attachment/list``) for case-tab files; rows use
         ``refId`` as the flex ``fileId`` for ``/flex/download``.
         """
-        if not self.use_v3_attachment_list:
-            return []
         it = str(item_type or "testcase").strip().lower() or "testcase"
         path = f"{self.attachment_v3_path}?itemid={int(item_id)}&type={it}"
         full_url = self.base_url.rstrip("/") + "/" + path

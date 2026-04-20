@@ -16,28 +16,6 @@ class ZephyrEnterpriseService:
                 basic_password=config.get("zephyr_enterprise.api.password"),
                 max_retries=5,
                 backoff_factor=5,
-                connect_timeout=config.get("zephyr_enterprise.api.connect_timeout", 30) or 30,
-                read_timeout=config.get("zephyr_enterprise.api.read_timeout", 120) or 120,
-                attachment_list_read_timeout=float(
-                    config.get("zephyr_enterprise.api.attachment_list_read_timeout", 45) or 45
-                ),
-                attachment_list_max_retries=int(
-                    config.get("zephyr_enterprise.api.attachment_list_max_retries", 2)
-                ),
-                attachment_list_backoff_factor=float(
-                    config.get("zephyr_enterprise.api.attachment_list_backoff_factor", 1)
-                    or 1
-                ),
-                use_v3_attachment_list=bool(
-                    config.get("zephyr_enterprise.api.use_v3_attachment_list", True)
-                ),
-                attachment_v3_path=(
-                    config.get(
-                        "zephyr_enterprise.api.attachment_v3_path",
-                        "flex/services/rest/v3/attachment",
-                    )
-                    or "flex/services/rest/v3/attachment"
-                ),
             )
         )
         

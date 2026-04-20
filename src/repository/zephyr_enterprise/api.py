@@ -676,7 +676,7 @@ class ZephyrEnterpriseApiRepository:
         if last_err:
             raise last_err
         raise APIError(f"Could not download attachment fileId={fid!r}")
-    
+
     def get_test(self, test_id: int):
         return
     

@@ -27,6 +27,9 @@ from urllib.parse import quote
 # Same bound as TestRail migrator (``tests.preserve_ids``): Qase accepts int32 case ids in bulk.
 _MAX_QASE_CASE_ID = 2**31 - 1
 
+# Zephyr downloads are fully buffered before Qase upload; skip oversized files (default 32 MiB).
+_MAX_ATTACHMENT_UPLOAD_BYTES = 32 * 1024 * 1024
+
 
 class _ZephyrAttachmentImport(NamedTuple):
     """Per-case attachment load bundle (Xray ``attachments_map`` + case ids + Qase hashes parity)."""
@@ -324,13 +327,11 @@ class Cases:
         return out
 
     async def _prefetch_zephyr_attachment_lists(
-        self, code: str, suite_id: int, cases: List, fetch_list: bool
+        self, code: str, suite_id: int, cases: List
     ) -> List:
         """One Zephyr ``attachment/list`` per testcase, run concurrently (bounded by source thread pool)."""
         n_cases = len(cases)
         meta_by_idx: List = [None] * n_cases
-        if not fetch_list:
-            return meta_by_idx
 
         to_fetch: List[Tuple[int, Optional[int], Optional[int]]] = []
         for i, case in enumerate(cases):
@@ -565,12 +566,10 @@ class Cases:
     async def _prepare_cases(self, cases: List, suite_id: int) -> List:
         results = []
         code = self.project["code"]
-        fetch_list = bool(self.config.get("migration.import_case_attachments", True))
-        embed_desc = bool(self.config.get("migration.import_description_embedded_files", True))
         n_cases = len(cases)
 
         attachment_meta_by_idx = await self._prefetch_zephyr_attachment_lists(
-            code, suite_id, cases, fetch_list
+            code, suite_id, cases
         )
         detail_by_idx = await self._prefetch_zephyr_testcase_details(code, suite_id, cases)
 
@@ -586,22 +585,16 @@ class Cases:
                 aid = tc0.get("id") or case.get("id")
                 title = tc0.get("name")
 
-            if isinstance(case, dict) and (fetch_list or embed_desc):
-                attachment_meta = attachment_meta_by_idx[i] if fetch_list else None
-                zlist = (
-                    list(((attachment_meta or {}).get("attachments") or []))
-                    if fetch_list
-                    else []
-                )
+            if isinstance(case, dict):
+                attachment_meta = attachment_meta_by_idx[i]
+                zlist = list(((attachment_meta or {}).get("attachments") or []))
                 detail_for_att = (
                     detail_by_idx[i] if i < len(detail_by_idx) else None
                 )
                 zlist = self._zlist_union_detail_attachments(zlist, detail_for_att)
-                embedded_ids: List[str] = []
-                if embed_desc:
-                    embedded_ids = self._file_ids_from_zephyr_html(
-                        self._all_zephyr_rich_html_for_embed_scan(tc0, case)
-                    )
+                embedded_ids: List[str] = self._file_ids_from_zephyr_html(
+                    self._all_zephyr_rich_html_for_embed_scan(tc0, case)
+                )
                 work_estimate = set(embedded_ids or [])
                 for item in zlist:
                     f = self._zephyr_attachment_download_id(item)
@@ -628,7 +621,7 @@ class Cases:
                             f'[{code}][Tests] Zephyr attachmentCount={ac} for '
                             f'testcase_id={aid!r} but no file id from v3 attachment API, '
                             f'legacy attachment/list, extended probes, or testcase detail JSON. '
-                            f'Check zephyr_enterprise.api.attachment_v3_path and token scope.',
+                            f'Check Zephyr v3 attachment API and token scope (see ZephyrEnterpriseApiClient).',
                             "warning",
                         )
                 try:
@@ -889,7 +882,7 @@ class Cases:
     ) -> _ZephyrAttachmentImport:
         """Upload each distinct file once; case hashes from list rows + embedded-only when allowed."""
         code = self.project["code"]
-        max_bytes = int(self.config.get("migration.max_attachment_bytes", 32 * 1024 * 1024))
+        max_bytes = _MAX_ATTACHMENT_UPLOAD_BYTES
         embedded_set = set(embedded_file_ids or [])
         zlist = list(zephyr_items or [])
         supplement_embed = bool(
@@ -1117,8 +1110,6 @@ class Cases:
         if not text:
             return ""
         text = html.unescape(text)
-        if not self.config.get("migration.strip_html_from_description", True):
-            return text
         plain = re.sub(r"<[^>]+>", " ", text)
         return re.sub(r"\s+", " ", plain).strip()
 
@@ -1530,8 +1521,13 @@ class Cases:
         if tags:
             data["tags"] = tags
 
-        # import custom fields
-        # data = self._import_custom_fields_for_case(case=case, data=data)
+        if bool(self.config.get("migration.zephyr_import_custom_field_values", True)):
+            data = self._import_custom_fields_for_case(
+                case=case if isinstance(case, dict) else {},
+                tc=tc if isinstance(tc, dict) else {},
+                data=data,
+                attachment_import=attachment_import,
+            )
 
         # data = self._set_type(case=case, data=data)
         # data = self._set_refs(case=case, data=data)
@@ -1588,48 +1584,194 @@ class Cases:
                 self.logger.log(f'[{self.project["code"]}][Tests] Failed to get attachment for case {case["title"]}: {e}', 'error')
         return data
     
-    # Done
-    def _import_custom_fields_for_case(self, case: dict, data: dict) -> dict:
-        for field_name in case:
-            if field_name.startswith('custom_') and field_name[len('custom_'):] in self.mappings.custom_fields and case[field_name]:
-                name = field_name[len('custom_'):]
-                custom_field = self.mappings.custom_fields[name]
-                # Importing step
-                
-                if custom_field['type_id'] in (6, 12):
-                    # Importing dropdown and multiselect values
-                    value = self._validate_custom_field_values(custom_field, case[field_name])
-                    if value:
-                        if type(value) == str or type(value) == int:
-                            data['custom_field'][str(custom_field['qase_id'])] = str(int(value)+1)
-                        if type(value) == list:
-                            data['custom_field'][str(custom_field['qase_id'])] = ','.join(str(int(v)+1) for v in value)
+    def _text_for_qase_custom_field(
+        self,
+        text: str,
+        attachment_import: Optional[_ZephyrAttachmentImport],
+    ) -> str:
+        if not text:
+            return ""
+        if attachment_import is not None:
+            resolved, _hs = replace_zephyr_flex_urls_in_text(
+                text,
+                attachment_import.file_id_to_url,
+                attachment_import.file_id_to_hash,
+                attachment_import.file_id_to_label,
+            )
+            return self._maybe_strip_html(resolved)
+        return self._maybe_strip_html(text)
+
+    def _zephyr_custom_field_from_value_row(self, item: dict) -> Optional[dict]:
+        fid = item.get("fieldId")
+        if fid is not None:
+            try:
+                f = self.mappings.custom_fields_by_zephyr_id.get(int(fid))
+                if f:
+                    return f
+            except (TypeError, ValueError):
+                pass
+        for key in (item.get("fieldName"), item.get("displayName")):
+            if key and key in self.mappings.custom_fields:
+                return self.mappings.custom_fields[key]
+        return None
+
+    @staticmethod
+    def _raw_value_from_zephyr_cf_row(item: dict) -> object:
+        for k in ("values", "selectedValues", "multiValues"):
+            v = item.get(k)
+            if isinstance(v, list) and len(v) > 0:
+                return v
+            if v is not None and v != "":
+                return v
+        v = item.get("value")
+        if v is not None and v != "":
+            return v
+        tv = item.get("textValue")
+        if tv is not None and tv != "":
+            return tv
+        return None
+
+    def _apply_zephyr_custom_field_value(
+        self,
+        custom_field: dict,
+        raw: object,
+        data: dict,
+        attachment_import: Optional[_ZephyrAttachmentImport],
+    ) -> None:
+        qid = custom_field.get("qase_id")
+        if qid is None:
+            return
+        qkey = str(qid)
+        tid = custom_field.get("type_id")
+        if tid in (6, 12):
+            coerced = raw
+            if tid == 12 and isinstance(raw, str) and "," in raw:
+                coerced = [x.strip() for x in raw.split(",") if x.strip()]
+            val = self._validate_custom_field_values(custom_field, coerced)
+            if val is None:
+                return
+            try:
+                if isinstance(val, list):
+                    data["custom_field"][qkey] = ",".join(str(int(v) + 1) for v in val)
                 else:
-                    data['custom_field'][str(custom_field['qase_id'])] = str(self.attachments.check_and_replace_attachments(case[field_name], self.project['code']))
-            if field_name[len('custom_'):] in self.mappings.step_fields and case[field_name]:
+                    data["custom_field"][qkey] = str(int(val) + 1)
+            except (TypeError, ValueError) as e:
+                self.logger.log(
+                    f'[{self.project["code"]}][Tests] Custom field '
+                    f'{custom_field.get("name")!r} could not map select value {raw!r}: {e}',
+                    "warning",
+                )
+            return
+        if raw is None:
+            return
+        st = self._text_for_qase_custom_field(str(raw), attachment_import)
+        if st:
+            data["custom_field"][qkey] = st
+
+    def _import_custom_fields_for_case(
+        self,
+        case: dict,
+        tc: dict,
+        data: dict,
+        attachment_import: Optional[_ZephyrAttachmentImport] = None,
+    ) -> dict:
+        """Map Zephyr testcase custom fields (``customFieldValues``, ``customProperties``) onto Qase bulk row."""
+        filled: set = set()
+
+        for item in tc.get("customFieldValues") or []:
+            if not isinstance(item, dict):
+                continue
+            cf = self._zephyr_custom_field_from_value_row(item)
+            if not cf:
+                continue
+            qid = cf.get("qase_id")
+            if qid is None:
+                continue
+            qkey = str(qid)
+            raw = self._raw_value_from_zephyr_cf_row(item)
+            if raw is None:
+                continue
+            self._apply_zephyr_custom_field_value(
+                cf, raw, data, attachment_import
+            )
+            if qkey in data.get("custom_field", {}):
+                filled.add(qkey)
+
+        for src in (tc, case):
+            if not isinstance(src, dict):
+                continue
+            props = src.get("customProperties")
+            if not isinstance(props, dict):
+                continue
+            for fname, pval in props.items():
+                if not fname or pval is None or pval == "":
+                    continue
+                cf = self.mappings.custom_fields.get(fname)
+                if not cf or not cf.get("qase_id"):
+                    continue
+                qkey = str(cf["qase_id"])
+                if qkey in filled or qkey in data.get("custom_field", {}):
+                    continue
+                self._apply_zephyr_custom_field_value(
+                    cf, pval, data, attachment_import
+                )
+                if qkey in data.get("custom_field", {}):
+                    filled.add(qkey)
+
+        for field_name in case:
+            if not field_name.startswith("custom_"):
+                continue
+            suffix = field_name[len("custom_") :]
+            if suffix not in self.mappings.custom_fields or not case[field_name]:
+                continue
+            custom_field = self.mappings.custom_fields[suffix]
+            qid = custom_field.get("qase_id")
+            if qid is None:
+                continue
+            qkey = str(qid)
+            if qkey in filled or qkey in data.get("custom_field", {}):
+                continue
+            self._apply_zephyr_custom_field_value(
+                custom_field, case[field_name], data, attachment_import
+            )
+            if qkey in data.get("custom_field", {}):
+                filled.add(qkey)
+
+        if self.mappings.step_fields:
+            for field_name in case:
+                if not field_name.startswith("custom_"):
+                    continue
+                suffix = field_name[len("custom_") :]
+                if suffix not in self.mappings.step_fields or not case[field_name]:
+                    continue
                 steps = []
                 i = 1
                 for step in case[field_name]:
-                    action = self.attachments.check_and_replace_attachments(step['content'], self.project['code'])
-                    expected = self.attachments.check_and_replace_attachments(step['expected'], self.project['code'])
-
+                    action = self._text_for_qase_custom_field(
+                        str(step.get("content", "")), attachment_import
+                    )
+                    expected = self._text_for_qase_custom_field(
+                        str(step.get("expected", "")), attachment_import
+                    )
                     action = action.strip()
                     expected = expected.strip()
-
-                    if (action != '' or (action == '' and expected != '')):
-                        if action == '' or action == ' ':
-                            action = 'No action'
+                    if action != "" or (action == "" and expected != ""):
+                        if action == "" or action == " ":
+                            action = "No action"
                         steps.append(
                             TestStepCreate(
                                 action=action,
                                 expected_result=expected,
-                                position=i
+                                position=i,
                             )
                         )
                         i += 1
                     else:
-                        self.logger.log(f'[{self.project["code"]}][Tests] Case {case["title"]} has invalid step {step}', 'warning')
-                data['steps'] = steps
+                        self.logger.log(
+                            f'[{self.project["code"]}][Tests] Case has invalid step {step}',
+                            "warning",
+                        )
+                data["steps"] = steps
         return data
     
     # Done. Method validates if custom field value exists (skip)

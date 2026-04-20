@@ -10,6 +10,8 @@ class Mappings:
         self.result_statuses = {}
         self.case_statuses = {}
         self.custom_fields = {}
+        # Zephyr field definition id (GET ``field/entity/TestCase`` ``id``) → field dict
+        self.custom_fields_by_zephyr_id: dict = {}
         self.milestones = {}
         self.configurations = {}
         self.projects = []
@@ -101,6 +103,20 @@ class Mappings:
                         target[key.strip().lower()] = oid
                 # Zephyr often sends priority as "1","2","3" matching Qase option ids.
                 target[str(oid)] = oid
+
+    def register_zephyr_custom_field(self, field: dict) -> None:
+        """Index a Zephyr custom field for lookup by API name, display name, list key, and id."""
+        if not isinstance(field, dict):
+            return
+        for key in (field.get("fieldName"), field.get("displayName"), field.get("name")):
+            if key:
+                self.custom_fields[key] = field
+        zid = field.get("id")
+        if zid is not None:
+            try:
+                self.custom_fields_by_zephyr_id[int(zid)] = field
+            except (TypeError, ValueError):
+                pass
 
     def get_user_id(self, id: int) -> int:
         if (id in self.users):

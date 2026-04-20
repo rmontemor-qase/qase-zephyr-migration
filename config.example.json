@@ -24,14 +24,7 @@
     "zephyr_enterprise": {
         "api": {
             "host": "<ZEPHYR_ENTERPRISE_HOST>",
-            "token": "<ZEPHYR_ENTERPRISE_TOKEN>",
-            "connect_timeout": 30,
-            "read_timeout": 120,
-            "attachment_list_read_timeout": 45,
-            "attachment_list_max_retries": 2,
-            "attachment_list_backoff_factor": 1,
-            "use_v3_attachment_list": true,
-            "attachment_v3_path": "flex/services/rest/v3/attachment"
+            "token": "<ZEPHYR_ENTERPRISE_TOKEN>"
         }
     },
     "projects": {
@@ -39,34 +32,11 @@
         "status": "all"
     },
     "migration": {
-        "log_zephyr_case_samples_total": 3,
-        "log_fetch_testcase_detail_with_samples": false,
-        "log_probe_attachment_api_on_samples": false,
-        "strip_html_from_description": true,
-        "enrich_case_from_zephyr_detail": false,
-        "import_case_attachments": true,
-        "zephyr_attachment_list_always_fetch": false,
-        "zephyr_attachment_extended_list_probe": false,
-        "import_description_embedded_files": true,
-        "zephyr_merge_inline_attachment_hashes_into_case": false,
-        "zephyr_supplement_case_attachments_from_embedded": true,
-        "zephyr_attachment_field_level_type_heuristic": false,
-        "zephyr_case_attachment_list_all_as_case_level": true,
-        "zephyr_skip_case_attachment_if_inline": true,
+        "zephyr_import_custom_field_values": true,
         "qase_case_steps_type": "classic",
-        "qase_bulk_inject_steps_type_with_attachments": true,
-        "qase_bulk_inject_steps_type_always": true,
-        "max_attachment_bytes": 33554432,
-        "zephyr_source_pool_workers": 16,
-        "fetch_zephyr_detail_for_steps": true,
-        "zephyr_external_id_as_expected_steps": true,
-        "zephyr_external_id_only_when_semicolon": false,
         "zephyr_state_flag_to_qase_status_slug": {
             "0": "actual",
             "1": "draft"
-        },
-        "zephyr_priority_id_to_qase_id": {},
-        "zephyr_priority_aliases": {},
-        "zephyr_requirement_ids_as_tags": false
+        }
     }
 }
