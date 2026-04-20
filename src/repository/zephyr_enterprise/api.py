@@ -660,6 +660,21 @@ class ZephyrEnterpriseApiRepository:
                 merged.append(a)
         return {"attachments": merged, "_zephyr_attachment_uri": last_uri}
 
+    def get_attachments_for_execution(self, execution_id: int) -> list:
+        """Result-attachment files for an execution row (Zephyr UI: Test Run \u2192 result attachments).
+
+        Hits only ``/v3/attachment?itemid=<execution.id>&type=releaseTestSchedule``
+        (camelCase, case-sensitive). Probe-confirmed: legacy ``attachment/list`` shapes
+        404 for executions, so skipping them avoids ``2 retries \u00d7 backoff`` per call.
+        """
+        try:
+            rows = self.client.fetch_v3_attachment_list(
+                int(execution_id), "releaseTestSchedule"
+            )
+        except APIError:
+            return []
+        return [r for r in (rows or []) if isinstance(r, dict)]
+
     def download_attachment_by_file_id(self, file_id: str) -> tuple:
         """Download file bytes via Zephyr ``/flex/download`` (used by UI / rich text)."""
         fid = str(file_id).strip()

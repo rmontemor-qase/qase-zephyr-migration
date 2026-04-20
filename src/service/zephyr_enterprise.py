@@ -129,3 +129,6 @@ class ZephyrEnterpriseService:
 
     def download_attachment_by_file_id(self, file_id: str):
         return self.repository.download_attachment_by_file_id(file_id)
+
+    def get_attachments_for_execution(self, execution_id: int):
+        return self.repository.get_attachments_for_execution(execution_id)

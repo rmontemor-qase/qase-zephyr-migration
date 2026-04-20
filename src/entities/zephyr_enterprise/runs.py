@@ -1,12 +1,18 @@
 import asyncio
 import datetime
 import html
+import os
+import re
 import time
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
 from ...service import QaseService, ZephyrEnterpriseService
 from ...support import Logger, Mappings, ConfigManager as Config, Pools
+
+
+# Zephyr files are buffered fully in memory before Qase upload; same cap as case attachments.
+_MAX_RESULT_ATTACHMENT_BYTES = 32 * 1024 * 1024
 
 
 def _ms_since(t0: float) -> float:
@@ -163,6 +169,83 @@ def _cycle_id_for_run_title_prefetch(
     if cycle_id is not None and cycle_id > 0:
         return cycle_id
     return None
+
+
+def _zephyr_execution_id(ex: dict) -> Optional[int]:
+    """Top-level execution row id (== ``releaseTestScheduleId``) used as ``itemid`` for v3 attachments."""
+    if not isinstance(ex, dict):
+        return None
+    for key in ("id", "executionId"):
+        v = ex.get(key)
+        if v is None:
+            continue
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            continue
+    ltr = ex.get("lastTestResult") if isinstance(ex.get("lastTestResult"), dict) else {}
+    rts = ltr.get("releaseTestScheduleId") if isinstance(ltr, dict) else None
+    if rts is not None:
+        try:
+            return int(rts)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _zephyr_execution_attachment_count(ex: dict) -> int:
+    """Best-effort ``attachmentCount`` from the advancesearch row (top-level or nested ``lastTestResult``)."""
+    best = 0
+    for src in (ex, ex.get("lastTestResult") if isinstance(ex, dict) else None):
+        if not isinstance(src, dict):
+            continue
+        for key in ("attachmentCount", "attachmentsCount", "attachment_count"):
+            try:
+                n = int(src.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+            if n > best:
+                best = n
+    return best
+
+
+def _zephyr_attachment_flex_file_id(item: dict) -> Optional[str]:
+    """Flex ``fileId`` UUID for ``/flex/download``; v3 attachment rows use ``refId``."""
+    if not isinstance(item, dict):
+        return None
+    for k in ("refId", "ref_id", "fileId", "file_id", "uuid"):
+        v = item.get(k)
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s:
+            return s
+    for k in ("genericAttachmentId", "attachmentId"):
+        v = item.get(k)
+        if v is None:
+            continue
+        s = str(v).strip()
+        if s and not s.isdigit():
+            return s
+    return None
+
+
+def _zephyr_attachment_suggested_name(item: dict) -> str:
+    if not isinstance(item, dict):
+        return "zephyr-result-attachment.bin"
+    for k in ("originalFileName", "fileName", "name", "title", "attachmentName"):
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return "zephyr-result-attachment.bin"
+
+
+def _safe_upload_filename(name: str) -> str:
+    """Strip any path components and characters Qase rejects in attachment filenames."""
+    s = (name or "").strip() or "zephyr-result-attachment.bin"
+    s = os.path.basename(s)
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", s)
+    return s[:255] or "zephyr-result-attachment.bin"
 
 
 def _zephyr_execution_tester_id(ex: dict) -> int:
@@ -654,6 +737,162 @@ class Runs:
         summary = ", ".join(parts) if parts else mode
         return out, summary
 
+    async def _prepare_execution_attachments(
+        self,
+        code: str,
+        rname: str,
+        ex_rows: List[dict],
+    ) -> Dict[int, List[str]]:
+        """For one Qase run group: fetch v3 result attachments per execution, download each unique
+        file once, upload to Qase, return ``{execution_id: [qase_hash, ...]}``.
+
+        Skip strategy:
+          - Executions with ``attachmentCount==0`` are not probed (saves ~99% of network calls
+            on typical Zephyr datasets).
+          - Files are deduped by Zephyr ``refId`` within the run group, so the same attachment
+            referenced by multiple results uploads only once.
+
+        Endpoint: only ``/v3/attachment?itemid=<execution.id>&type=releaseTestSchedule``.
+        Probe-confirmed: legacy ``attachment/list`` shapes 404 for executions, so they are skipped.
+        """
+        out: Dict[int, List[str]] = {}
+        if not ex_rows:
+            return out
+
+        ids_with_files: List[int] = []
+        seen_ids: Set[int] = set()
+        for ex in ex_rows:
+            if not isinstance(ex, dict):
+                continue
+            ac = _zephyr_execution_attachment_count(ex)
+            if ac <= 0:
+                continue
+            eid = _zephyr_execution_id(ex)
+            if eid is None or eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            ids_with_files.append(eid)
+
+        if not ids_with_files:
+            return out
+
+        self.logger.log(
+            f"[{code}][Runs] Release {rname!r}: prefetch result attachments for "
+            f"{len(ids_with_files)} execution(s) with attachmentCount>0"
+        )
+
+        async def _list_one(eid: int) -> Tuple[int, List[dict]]:
+            try:
+                rows = await self.pools.source(
+                    self.zephyr.get_attachments_for_execution, eid
+                )
+            except Exception as e:
+                self.logger.log(
+                    f"[{code}][Runs] Failed to list result attachments for execution_id={eid}: {e}",
+                    "warning",
+                )
+                return eid, []
+            return eid, [r for r in (rows or []) if isinstance(r, dict)]
+
+        listings = await asyncio.gather(*[_list_one(eid) for eid in ids_with_files])
+
+        exec_to_fids: Dict[int, List[str]] = {}
+        unique_files: Dict[str, str] = {}
+        for eid, rows in listings:
+            fids: List[str] = []
+            for r in rows:
+                fid = _zephyr_attachment_flex_file_id(r)
+                if not fid:
+                    continue
+                if fid not in fids:
+                    fids.append(fid)
+                unique_files.setdefault(fid, _zephyr_attachment_suggested_name(r))
+            if fids:
+                exec_to_fids[eid] = fids
+
+        if not unique_files:
+            return out
+
+        self.logger.log(
+            f"[{code}][Runs] Release {rname!r}: {len(unique_files)} unique result file(s) to download + upload"
+        )
+
+        async def _download_one(fid: str, default_name: str):
+            try:
+                content, remote_name = await self.pools.source(
+                    self.zephyr.download_attachment_by_file_id, fid
+                )
+                return fid, default_name, content, remote_name, None
+            except Exception as e:
+                self.logger.log(
+                    f"[{code}][Runs] Zephyr result download failed fileId={fid!r}: {e}",
+                    "warning",
+                )
+                return fid, default_name, None, None, e
+
+        downloaded = await asyncio.gather(
+            *[_download_one(fid, name) for fid, name in unique_files.items()]
+        )
+
+        async def _upload_one(fid: str, default_name: str, content: bytes, remote_name: Optional[str]):
+            fname = _safe_upload_filename(remote_name or default_name)
+            try:
+                res = await self.pools.qs(
+                    self.qase.upload_attachment, code, (fname, content)
+                )
+            except Exception as e:
+                self.logger.log(
+                    f"[{code}][Runs] Qase upload failed for result file {fname!r} (fileId={fid!r}): {e}",
+                    "warning",
+                )
+                return fid, None
+            if not res:
+                self.logger.log(
+                    f"[{code}][Runs] Qase upload returned empty for result file {fname!r}",
+                    "warning",
+                )
+                return fid, None
+            h = res.get("hash")
+            if not h:
+                self.logger.log(
+                    f"[{code}][Runs] Qase upload response missing hash for {fname!r}: {res!r}"[:500],
+                    "warning",
+                )
+                return fid, None
+            return fid, h
+
+        upload_jobs = []
+        for fid, default_name, content, _remote_name, err in downloaded:
+            if err is not None or content is None:
+                continue
+            if len(content) > _MAX_RESULT_ATTACHMENT_BYTES:
+                self.logger.log(
+                    f"[{code}][Runs] Skip result attachment fileId={fid!r}: "
+                    f"{len(content)} bytes > max {_MAX_RESULT_ATTACHMENT_BYTES}",
+                    "warning",
+                )
+                continue
+            upload_jobs.append(
+                _upload_one(fid, default_name, content, _remote_name)
+            )
+
+        uploaded = await asyncio.gather(*upload_jobs) if upload_jobs else []
+        fid_to_hash: Dict[str, str] = {fid: h for fid, h in uploaded if h}
+
+        if not fid_to_hash:
+            return out
+
+        for eid, fids in exec_to_fids.items():
+            hashes = [fid_to_hash[f] for f in fids if f in fid_to_hash]
+            if hashes:
+                out[eid] = hashes
+
+        self.logger.log(
+            f"[{code}][Runs] Release {rname!r}: result attachments ready for "
+            f"{len(out)} execution(s) ({sum(len(v) for v in out.values())} attachment ref(s))"
+        )
+        return out
+
     async def import_runs_async(self) -> Mappings:
         code = self.project["code"]
         zpid = self.project["zephyr_id"]
@@ -823,6 +1062,10 @@ class Runs:
                 min_ts: Optional[int] = None
                 max_ts: Optional[int] = None
 
+                exec_attachment_hashes = await self._prepare_execution_attachments(
+                    code, rname, ex_rows
+                )
+
                 for ex in ex_rows:
                     ztid = _zephyr_execution_testcase_id(ex)
                     if ztid is None or ztid not in tc_map:
@@ -878,16 +1121,20 @@ class Runs:
 
                     created_by = _zephyr_execution_tester_id(ex)
 
-                    results_payload.append(
-                        {
-                            "test_id": ztid,
-                            "status_id": st_key,
-                            "created_on": created_on,
-                            "elapsed": elapsed_sec,
-                            "comment": comment,
-                            "created_by": created_by,
-                        }
-                    )
+                    row_payload: dict = {
+                        "test_id": ztid,
+                        "status_id": st_key,
+                        "created_on": created_on,
+                        "elapsed": elapsed_sec,
+                        "comment": comment,
+                        "created_by": created_by,
+                    }
+                    eid_for_row = _zephyr_execution_id(ex)
+                    if eid_for_row is not None:
+                        hashes = exec_attachment_hashes.get(eid_for_row)
+                        if hashes:
+                            row_payload["attachments"] = list(hashes)
+                    results_payload.append(row_payload)
 
                 if not results_payload or not qase_case_ids:
                     missing_ids: List[int] = []

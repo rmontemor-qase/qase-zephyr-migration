@@ -85,8 +85,11 @@ class ZephyrEnterpriseApiClient:
 
         Zephyr UI uses this (not ``.../latest/attachment/list``) for case-tab files; rows use
         ``refId`` as the flex ``fileId`` for ``/flex/download``.
+
+        ``type`` is case-sensitive on Zephyr Enterprise: ``testcase`` for case-tab files,
+        ``releaseTestSchedule`` (camelCase) for execution result files. Pass-through preserved.
         """
-        it = str(item_type or "testcase").strip().lower() or "testcase"
+        it = (str(item_type or "testcase").strip()) or "testcase"
         path = f"{self.attachment_v3_path}?itemid={int(item_id)}&type={it}"
         full_url = self.base_url.rstrip("/") + "/" + path
         timeout = (self.request_timeout[0], self.attachment_list_read_timeout)
