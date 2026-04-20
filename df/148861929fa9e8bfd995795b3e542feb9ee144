@@ -1,0 +1,34 @@
+src/entities/zephyr_enterprise/runs.py
+  4a610c57cd8f4be2 4-5,14-17,174-250,740-895,1065-1068,1124-1137
+src/service/zephyr_enterprise.py
+  4a610c57cd8f4be2 132-134
+src/api/zephyr_enterprise.py
+  4a610c57cd8f4be2 88-90,92
+src/repository/zephyr_enterprise/api.py
+  4a610c57cd8f4be2 663-677
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.2",
+  "base_commit_sha": "df148861929fa9e8bfd995795b3e542feb9ee144",
+  "prompts": {
+    "4a610c57cd8f4be2": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "e29ea020-ffd4-4668-b461-73d08e53e202",
+        "model": "claude-opus-4-7-thinking-high"
+      },
+      "human_author": "rmontemor-qase",
+      "messages": [],
+      "total_additions": 279,
+      "total_deletions": 11,
+      "accepted_lines": 279,
+      "overriden_lines": 0
+    }
+  },
+  "humans": {
+    "h_3d1514d6cddc1e": {
+      "author": "rmontemor-qase"
+    }
+  }
+}
