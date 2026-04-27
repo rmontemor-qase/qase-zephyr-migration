@@ -3,7 +3,6 @@
         "api_token": "<QASE_API_TOKEN>",
         "host": "qase.io",
         "ssl": true,
-        "enterprise": false,
         "scim_token": "<QASE_SCIM_TOKEN_OPTIONAL>",
         "scim_host": "qase.io",
         "request_max_retries": 5,
@@ -30,13 +29,5 @@
     "projects": {
         "import": [],
         "status": "all"
-    },
-    "migration": {
-        "zephyr_import_custom_field_values": true,
-        "qase_case_steps_type": "classic",
-        "zephyr_state_flag_to_qase_status_slug": {
-            "0": "actual",
-            "1": "draft"
-        }
     }
 }
