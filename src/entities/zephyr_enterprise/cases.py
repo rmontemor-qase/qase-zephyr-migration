@@ -84,7 +84,7 @@ class Cases:
         self.project = project
         code = project["code"]
         suite_map = self.mappings.suites.get(code, {})
-        suite_ids = list(suite_map.keys())
+        suite_ids = sorted(suite_map.keys(), key=Cases._suite_sort_key)
         sample = suite_ids[:25]
         more = f" (+{len(suite_ids) - len(sample)} more)" if len(suite_ids) > len(sample) else ""
         self.logger.log(
@@ -103,8 +103,24 @@ class Cases:
                 f'attachment probe: {bool(self.config.get("migration.log_probe_attachment_api_on_samples", False))}.'
             )
 
-        for suite_id in suite_map:
+        # Deterministic order so dedup picks the SAME winning placement on every
+        # run. When a Zephyr testcase is linked into more than one repository
+        # folder, the first suite processed is the one that creates the Qase case
+        # (and owns its preserved id / suite placement); later placements are
+        # skipped via ``_sent_to_qase_keys``. Iterating ``suite_map`` in dict
+        # (Zephyr-response) order made that winner non-deterministic across runs.
+        # Ascending sort: real repository suite ids before synthetic release ids
+        # (>= 1_000_000, which skip Qase create anyway).
+        for suite_id in suite_ids:
             await self.import_cases_for_suite(suite_id)
+
+    @staticmethod
+    def _suite_sort_key(suite_id):
+        """Stable ordering key for suite ids (numeric first, then string fallback)."""
+        try:
+            return (0, int(suite_id))
+        except (TypeError, ValueError):
+            return (1, str(suite_id))
 
     async def import_cases_for_suite(self, suite_id):
         await self.process_cases(suite_id)
@@ -126,12 +142,21 @@ class Cases:
         return None
 
     def _partition_cases_for_stats_and_qase(self, cases: List, suite_id: int):
-        """Return (stats_increment, cases_to_send_to_qase, skipped_already_in_qase)."""
+        """Return (stats_increment, cases_to_send_to_qase, skipped_already_in_qase).
+
+        When ``migration.deduplicate_cases`` is true (default), a Zephyr case that
+        appears in multiple places (repository tree + one or more release phases) is
+        created in Qase only once — later placements are skipped. Set it to false to
+        migrate every placement, producing one Qase case per repo/release occurrence
+        (duplicates expected).
+        """
         code = self.project["code"]
+        dedupe = bool(self.config.get("migration.deduplicate_cases", True))
+
         stats_increment = 0
         for c in cases:
             k = Cases._zephyr_case_identity(c)
-            if k is None:
+            if not dedupe or k is None:
                 stats_increment += 1
             elif k not in self._zephyr_seen_keys:
                 self._zephyr_seen_keys.add(k)
@@ -146,7 +171,7 @@ class Cases:
                 nokey += 1
                 pending.append(c)
                 continue
-            if k in self._sent_to_qase_keys:
+            if dedupe and k in self._sent_to_qase_keys:
                 skipped_sent += 1
                 continue
             pending.append(c)
@@ -217,9 +242,12 @@ class Cases:
                     k = Cases._zephyr_case_identity(c)
                     if k is not None:
                         self._sent_to_qase_keys.add(k)
-                self.mappings.stats.add_entity_count(code, "cases", "qase", len(data))
+                created = sum(1 for x in (qase_case_ids or []) if x is not None)
+                self.mappings.stats.add_entity_count(code, "cases", "qase", created)
+                level = "info" if created == len(data) else "warning"
                 self.logger.log(
-                    f'[{code}][Tests] suite_id={suite_id}: Qase create_cases reported success for {len(data)} case(s)'
+                    f'[{code}][Tests] suite_id={suite_id}: Qase create_cases created {created}/{len(data)} case(s)',
+                    level,
                 )
                 if use_req_ids:
                     self.logger.log(
@@ -631,11 +659,16 @@ class Cases:
         code = self.project["code"]
         n_cases = len(cases)
 
-        attachment_meta_by_idx = await self._prefetch_zephyr_attachment_lists(
-            code, suite_id, cases
+        # Three independent, read-only prefetch passes. Run them concurrently so
+        # they share the source thread pool instead of each waiting for the prior
+        # to finish — cuts the per-suite read phase from sum-of-three to
+        # max-of-three. Each returns its own per-index list (no shared mutable
+        # state), so concurrency is safe; the pool's worker cap bounds load.
+        attachment_meta_by_idx, detail_by_idx, teststep_by_idx = await asyncio.gather(
+            self._prefetch_zephyr_attachment_lists(code, suite_id, cases),
+            self._prefetch_zephyr_testcase_details(code, suite_id, cases),
+            self._prefetch_zephyr_teststep_rows(code, suite_id, cases),
         )
-        detail_by_idx = await self._prefetch_zephyr_testcase_details(code, suite_id, cases)
-        teststep_by_idx = await self._prefetch_zephyr_teststep_rows(code, suite_id, cases)
 
         for i, case in enumerate(cases):
             attachment_import: Optional[_ZephyrAttachmentImport] = None
@@ -970,16 +1003,39 @@ class Cases:
             if fid:
                 work_map.setdefault(fid, self._zephyr_attachment_suggested_name(item))
 
-        work = list(work_map.items())
-        total = len(work)
+        work_all = list(work_map.items())
+        total = len(work_all)
         if total == 0:
             return _ZephyrAttachmentImport([], [], {}, {}, {})
 
         uploaded: Dict[str, dict] = {}
 
+        # Reuse files already uploaded earlier this run (keyed by Zephyr fileId).
+        # The same fileId recurs across cases/placements; without this, each
+        # recurrence paid a full Zephyr download + a throttled Qase upload of
+        # identical bytes. Seeding ``uploaded`` from the cache lets the case-level
+        # linking below still pick the file up (upload once, link many).
+        work: List[tuple] = []
+        for fid, default_name in work_all:
+            cached = self.mappings.attachments_map.get(str(fid))
+            if cached and cached.get("hash"):
+                uploaded[fid] = {
+                    "hash": cached["hash"],
+                    "url": cached.get("url") or "",
+                    "filename": cached.get("filename") or default_name,
+                }
+            else:
+                work.append((fid, default_name))
+        n_fetch = len(work)
+        if total - n_fetch:
+            self.logger.log(
+                f'[{code}][Tests] Attachments: reusing {total - n_fetch}/{total} '
+                f'already-uploaded file(s) this run (skip re-download/upload)'
+            )
+
         async def download_one(idx: int, fid: str, default_name: str):
             self.logger.log(
-                f'[{code}][Tests] Attachment {idx}/{total} fileId={fid!r} (Zephyr download)',
+                f'[{code}][Tests] Attachment {idx}/{n_fetch} fileId={fid!r} (Zephyr download)',
             )
             try:
                 content, remote_name = await self.pools.source(

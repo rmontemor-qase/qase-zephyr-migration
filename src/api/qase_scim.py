@@ -55,6 +55,9 @@ class QaseScimClient:
     
     def get_users(self, limit = 100, offset = 0):
         return self.get(f'Users?count={limit}&startIndex={offset}')
+
+    def get_groups(self, limit = 100, offset = 0):
+        return self.get(f'Groups?count={limit}&startIndex={offset}')
     
     def add_user_to_group(self, group_id, user_id):
         payload = {

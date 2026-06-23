@@ -281,8 +281,16 @@ class QaseService:
             self.logger.log(f'Project was created: {api_response.result.code}')
             return True
         except ApiException as e:
-            error = json.loads(e.body)
-            if error['status'] is False and error['errorFields'][0]['error'] == 'Project with the same code already exists.':
+            try:
+                error = json.loads(e.body) if e.body else {}
+            except (ValueError, TypeError):
+                error = {}
+            error_fields = error.get('errorFields') or []
+            if (
+                error.get('status') is False
+                and error_fields
+                and error_fields[0].get('error') == 'Project with the same code already exists.'
+            ):
                 self.logger.log(f'Project with the same code already exists: {code}. Using existing project.')
                 return True
 
@@ -456,103 +464,195 @@ class QaseService:
             f'[Qase][Cases] {code}: bulk create {total} case(s) in {n_chunks} chunk(s) of up to {chunk_size}'
         )
         all_ids: list = []
-        try:
-            for i in range(0, len(cases), chunk_size):
-                chunk = cases[i : i + chunk_size]
-                chunk_num = i // chunk_size + 1
-                first_title = getattr(chunk[0], "title", None) or getattr(chunk[0], "_title", None)
-                self.logger.log(
-                    f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} offset={i} size={len(chunk)} '
-                    f'first_title={first_title!r}'
-                )
-                body_dict = self._build_case_bulk_json_body(chunk)
-                method, url, header_params, body, post_params = self.client.param_serialize(
-                    method="POST",
-                    resource_path="/case/{code}/bulk",
-                    path_params={"code": code},
-                    query_params=[],
-                    header_params={
-                        "Accept": "application/json",
-                        "Content-Type": "application/json",
-                    },
-                    body=body_dict,
-                    post_params=[],
-                    files={},
-                    auth_settings=["TokenAuth"],
-                    collection_formats={},
-                    _host=None,
-                    _request_auth=None,
-                )
-                response_data = self._retry_io(
-                    f"Qase][Cases][{code}]",
-                    lambda: self.client.call_api(
-                        method,
-                        url,
-                        header_params=header_params,
-                        body=body,
-                        post_params=post_params,
-                        _request_timeout=None,
-                    ),
-                )
-                api_response = self._parse_bulk_case_response(
-                    code, chunk_num, n_chunks, response_data
-                )
-                ok = bool(api_response.status)
-                self.logger.log(
-                    f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} response status={ok!r} '
-                    f'raw_status={getattr(api_response, "status", None)!r}'
-                )
-                res = getattr(api_response, "result", None)
-                if res is not None:
-                    self.logger.log(f'[Qase][Cases] {code}: chunk {chunk_num} result type={type(res).__name__!r}')
-                if not ok:
-                    self.logger.log(
-                        f'[Qase][Cases] {code}: chunk {chunk_num} failed — full response: {api_response!r}'[:4000],
-                        'error',
-                    )
-                    return False, all_ids
-                bulk_ids: list = []
-                if res is not None:
-                    raw_ids = getattr(res, "ids", None)
-                    if isinstance(raw_ids, list):
-                        bulk_ids = [int(x) for x in raw_ids if x is not None]
-                if len(bulk_ids) == len(chunk):
-                    merged = bulk_ids
-                else:
-                    if bulk_ids:
-                        self.logger.log(
-                            f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned {len(bulk_ids)} id(s), '
-                            f'expected {len(chunk)} — hydrating via GET /case',
-                            'warning',
-                        )
-                    else:
-                        self.logger.log(
-                            f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned no id(s); '
-                            f'hydrating via GET /case (search + suite_id)',
-                            'warning',
-                        )
-                    hydrated = self._hydrate_bulk_case_ids(code, chunk)
-                    merged = []
-                    for i in range(len(chunk)):
-                        bid = bulk_ids[i] if i < len(bulk_ids) else None
-                        hid = hydrated[i] if i < len(hydrated) else None
-                        merged.append(bid if bid is not None else hid)
-                all_ids.extend(merged)
-            self.logger.log(f'[Qase][Cases] {code}: all {n_chunks} bulk chunk(s) completed with status True')
-            return True, all_ids
-        except ApiException as e:
-            body = getattr(e, "body", None)
+        for i in range(0, len(cases), chunk_size):
+            chunk = cases[i : i + chunk_size]
+            chunk_num = i // chunk_size + 1
+            first_title = getattr(chunk[0], "title", None) or getattr(chunk[0], "_title", None)
             self.logger.log(
-                f'[Qase][Cases] {code}: ApiException on bulk — '
-                f'status={getattr(e, "status", None)!r} '
-                f'reason={getattr(e, "reason", None)!r} '
-                f'body={body!s}'[:8000],
+                f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} offset={i} size={len(chunk)} '
+                f'first_title={first_title!r}'
+            )
+            ok, merged = self._send_case_chunk(code, chunk, chunk_num, n_chunks)
+            if ok:
+                all_ids.extend(merged)
+                continue
+            # Bulk failed (HTTP error or status:false). Retry each case alone so one
+            # bad case (e.g. an invalid custom-field value → 422) cannot drop the whole
+            # chunk. We log each individual failure's payload so the cause is visible.
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} bulk failed; '
+                f'retrying {len(chunk)} case(s) individually',
+                'warning',
+            )
+            n_ok = 0
+            for case_obj in chunk:
+                cid = self._create_one_case(code, case_obj)
+                all_ids.append(cid)
+                if cid is not None:
+                    n_ok += 1
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num}/{n_chunks} individual fallback '
+                f'created {n_ok}/{len(chunk)} case(s)',
+                'info' if n_ok == len(chunk) else 'error',
+            )
+        created = sum(1 for x in all_ids if x is not None)
+        self.logger.log(
+            f'[Qase][Cases] {code}: all {n_chunks} chunk(s) done — {created}/{total} case(s) created'
+        )
+        return True, all_ids
+
+    def _send_case_chunk(self, code: str, chunk: list, chunk_num: int, n_chunks: int) -> tuple:
+        """POST one bulk chunk. Returns ``(ok, merged_ids)`` and never raises.
+
+        On any failure (HTTP error or ``status:false``) it logs the response detail
+        AND the request payload (id/title/custom_field per case) so the offending
+        case/field is visible, then returns ``(False, [])`` for the caller to fall back.
+        """
+        try:
+            body_dict = self._build_case_bulk_json_body(chunk)
+            method, url, header_params, body, post_params = self.client.param_serialize(
+                method="POST",
+                resource_path="/case/{code}/bulk",
+                path_params={"code": code},
+                query_params=[],
+                header_params={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                body=body_dict,
+                post_params=[],
+                files={},
+                auth_settings=["TokenAuth"],
+                collection_formats={},
+                _host=None,
+                _request_auth=None,
+            )
+            response_data = self._retry_io(
+                f"Qase][Cases][{code}]",
+                lambda: self.client.call_api(
+                    method,
+                    url,
+                    header_params=header_params,
+                    body=body,
+                    post_params=post_params,
+                    _request_timeout=None,
+                ),
+            )
+            api_response = self._parse_bulk_case_response(
+                code, chunk_num, n_chunks, response_data
+            )
+        except ApiException as e:
+            self._log_bulk_failure(code, chunk_num, chunk, e)
+            return False, []
+        except Exception as e:
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num} unexpected error: {e!r}', 'error'
+            )
+            self.logger.log(traceback.format_exc(), 'error')
+            self._log_chunk_payload(code, chunk_num, chunk)
+            return False, []
+
+        ok = bool(api_response.status)
+        res = getattr(api_response, "result", None)
+        if not ok:
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num} status:false — full response: {api_response!r}'[:4000],
                 'error',
             )
-        except Exception as e:
-            self.logger.log(f'[Qase][Cases] {code}: unexpected error on bulk: {e!r}', 'error')
-            self.logger.log(f'[Qase][Cases] {code}: traceback:\n{traceback.format_exc()}', 'error')
-        return False, all_ids
+            self._log_chunk_payload(code, chunk_num, chunk)
+            return False, []
+
+        bulk_ids: list = []
+        if res is not None:
+            raw_ids = getattr(res, "ids", None)
+            if isinstance(raw_ids, list):
+                bulk_ids = [int(x) for x in raw_ids if x is not None]
+        if len(bulk_ids) == len(chunk):
+            return True, bulk_ids
+
+        if bulk_ids:
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned {len(bulk_ids)} id(s), '
+                f'expected {len(chunk)} — hydrating via GET /case',
+                'warning',
+            )
+        else:
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num}: bulk returned no id(s); '
+                f'hydrating via GET /case (search + suite_id)',
+                'warning',
+            )
+        hydrated = self._hydrate_bulk_case_ids(code, chunk)
+        merged = []
+        for j in range(len(chunk)):
+            bid = bulk_ids[j] if j < len(bulk_ids) else None
+            hid = hydrated[j] if j < len(hydrated) else None
+            merged.append(bid if bid is not None else hid)
+        return True, merged
+
+    def _create_one_case(self, code: str, case_obj):
+        """Per-case fallback: create a single case. Returns its Qase id, or None on failure.
+
+        Safety net: a single custom-field value not accepted by Qase for this project
+        (e.g. a per-project field not enabled on the target project → 422) would reject
+        the whole case. If the first attempt fails and the case carries custom fields,
+        retry once with them stripped so the case itself is never lost.
+        """
+        ok, ids = self._send_case_chunk(code, [case_obj], 1, 1)
+        if ok and ids:
+            return ids[0]
+        cf = getattr(case_obj, "custom_field", None)
+        if cf:
+            title = getattr(case_obj, "title", None)
+            try:
+                case_obj.custom_field = {}
+            except Exception:
+                return None
+            self.logger.log(
+                f'[Qase][Cases] {code}: retrying case {title!r} without custom field(s) '
+                f'{cf!r} after create failure',
+                'warning',
+            )
+            ok, ids = self._send_case_chunk(code, [case_obj], 1, 1)
+            if ok and ids:
+                self.logger.log(
+                    f'[Qase][Cases] {code}: case {title!r} created WITHOUT its custom field value(s) '
+                    f'(Qase rejected them for this project — check field project scope)',
+                    'warning',
+                )
+                return ids[0]
+        return None
+
+    def _log_bulk_failure(self, code: str, chunk_num: int, chunk: list, e) -> None:
+        """Log full API error detail (status/reason/body/data) — Qase often omits body on 422."""
+        self.logger.log(
+            f'[Qase][Cases] {code}: chunk {chunk_num} ApiException — '
+            f'status={getattr(e, "status", None)!r} '
+            f'reason={getattr(e, "reason", None)!r} '
+            f'body={getattr(e, "body", None)!s} '
+            f'data={getattr(e, "data", None)!r}'[:8000],
+            'error',
+        )
+        self._log_chunk_payload(code, chunk_num, chunk)
+
+    def _log_chunk_payload(self, code: str, chunk_num: int, chunk: list) -> None:
+        """Dump the request payload Qase rejected so the bad case/field is pinpointable."""
+        try:
+            body = self._build_case_bulk_json_body(chunk)
+            for c in (body.get("cases") or []):
+                if not isinstance(c, dict):
+                    continue
+                self.logger.log(
+                    f'[Qase][Cases] {code}: chunk {chunk_num} payload — '
+                    f'id={c.get("id")!r} title={c.get("title")!r} suite_id={c.get("suite_id")!r} '
+                    f'status={c.get("status")!r} priority={c.get("priority")!r} '
+                    f'custom_field={c.get("custom_field")!r}'[:2000],
+                    'error',
+                )
+        except Exception as ex:
+            self.logger.log(
+                f'[Qase][Cases] {code}: chunk {chunk_num} payload dump failed: {ex!r}', 'warning'
+            )
 
     def create_run(self, run: dict, project_code: str, cases: list = [], milestone_id = None):
         api_instance = RunsApi(self.client)

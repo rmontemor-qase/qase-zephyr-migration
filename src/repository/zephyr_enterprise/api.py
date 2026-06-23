@@ -432,13 +432,23 @@ class ZephyrEnterpriseApiRepository:
         return
 
     def get_testcase_detail(self, testcase_version_id: int):
-        """Best-effort full testcase JSON (paths vary by Zephyr version)."""
+        """Best-effort full testcase JSON (paths vary by Zephyr version).
+
+        ``max_retries=0, backoff_factor=0`` is deliberate (same rationale as
+        :meth:`get_testcase_teststep`): this is enrichment, not load-bearing. A
+        version that 404s the primary path, or returns 204/500 on a tree-node id,
+        must NOT burn ``backoff_factor * 2**attempt`` sleeps per case — with the
+        client defaults (``max_retries=5, backoff_factor=5``) that is ~155s of
+        pure backoff per failing case and was the dominant cost stalling large
+        migrations. One attempt per path; fall through to ``None`` so the case
+        still imports (steps/priority degrade gracefully).
+        """
         for path in (
             f"testcase/{testcase_version_id}",
             f"testcase/detail/{testcase_version_id}",
         ):
             try:
-                return self.client.get(path)
+                return self.client.get(path, max_retries=0, backoff_factor=0)
             except APIError:
                 continue
         return None
@@ -553,15 +563,20 @@ class ZephyrEnterpriseApiRepository:
                         continue
                     seen_no_flex.add(row_sig)
                 merged.append(a)
-        for item_type in ("testcase", "tcrcatalogtree"):
-            for uri in (
-                f"attachment/list?itemId={item_id}&itemType={item_type}",
-                f"attachment/list?itemType={item_type}&itemId={item_id}",
-            ):
-                last_uri = uri
-                self._attachment_list_get_and_merge(
-                    uri, merged, seen_flex, seen_no_flex
-                )
+        # The v3 endpoint is the Zephyr UI's source of truth for case-tab files. When
+        # it already returned rows, the legacy ``attachment/list`` shapes are redundant
+        # (and on v3-capable servers they 404). Only fall back to legacy when v3 found
+        # nothing, so v3-capable servers skip up to 4 extra requests per case.
+        if not merged:
+            for item_type in ("testcase", "tcrcatalogtree"):
+                for uri in (
+                    f"attachment/list?itemId={item_id}&itemType={item_type}",
+                    f"attachment/list?itemType={item_type}&itemId={item_id}",
+                ):
+                    last_uri = uri
+                    self._attachment_list_get_and_merge(
+                        uri, merged, seen_flex, seen_no_flex
+                    )
         return last_uri, merged
 
     def _collect_attachment_list_extended(self, item_id: int) -> tuple:
@@ -679,6 +694,15 @@ class ZephyrEnterpriseApiRepository:
                 continue
             if xi not in ids_ordered:
                 ids_ordered.append(xi)
+        # ``ids_ordered`` is testcase_id first, then catalog_node_id. Query the
+        # testcase id and ONLY fall back to the catalog node id if it found
+        # nothing. Querying ``itemid=<node_id>&type=testcase`` when the testcase
+        # id already returned files both double-counts and MIS-ATTRIBUTES:
+        # tree-node ids and testcase ids share one integer space, so a case's
+        # node id frequently equals a *different* testcase's id, and Zephyr then
+        # returns that other case's attachment (confirmed: node 1532 → testcase
+        # 1532's file). The node-id query stays only as a fallback for older
+        # Zephyr layouts that store case files under the node id.
         for iid in ids_ordered:
             uri, rows = self._collect_attachment_list_for_item_id(
                 iid, extended_probe=extended_probe
@@ -698,6 +722,8 @@ class ZephyrEnterpriseApiRepository:
                         continue
                     seen_no_flex.add(row_sig)
                 merged.append(a)
+            if merged:
+                break
         return {"attachments": merged, "_zephyr_attachment_uri": last_uri}
 
     def get_attachments_for_execution(self, execution_id: int) -> list:

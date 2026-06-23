@@ -94,6 +94,7 @@ class Users:
         self.map = {}  # This is a map of TestRail user ids to Qase user ids. Used for mapping users to groups
         self.active_ids = []  # This is a list of Qase active users that should be added to groups
         self.zephyr_users = []
+        self._existing_groups = None  # {display_name_lower: group_id}, lazy-loaded for dedup
         self.logger.divider()
 
     def import_users(self):
@@ -328,9 +329,65 @@ class Users:
         self.logger.log(f"[Users] Parsed {len(self.zephyr_users)} Zephyr user row(s) from user/filter")
         return self.zephyr_users
 
+    async def _load_existing_qase_groups(self) -> dict:
+        """Return ``{display_name_lower: group_id}`` for groups already in Qase (SCIM).
+
+        Used to avoid recreating groups that already exist (idempotent re-runs).
+        On the first matching name we keep its id; later duplicates are ignored.
+        """
+        raw = await self.pools.qs_gen_all(self.scim.get_all_groups)
+        groups = []
+        for x in (raw if isinstance(raw, list) else [raw]):
+            if isinstance(x, list):
+                groups.extend(x)
+            else:
+                groups.append(x)
+
+        existing: dict = {}
+        for g in groups:
+            name = (
+                g.get("displayName")
+                if isinstance(g, dict)
+                else getattr(g, "displayName", None)
+            )
+            gid = g.get("id") if isinstance(g, dict) else getattr(g, "id", None)
+            if not name or gid is None:
+                continue
+            key = name.strip().lower()
+            if key and key not in existing:
+                existing[key] = gid
+        return existing
+
+    async def _get_or_create_group(self, name: str):
+        """Reuse an existing Qase group with the same display name, else create it.
+
+        Matching is case-insensitive on display name. Newly created groups are
+        cached so duplicate names within a single run are also deduplicated.
+        """
+        if getattr(self, "_existing_groups", None) is None:
+            self._existing_groups = await self._load_existing_qase_groups()
+
+        key = (name or "").strip().lower()
+        existing_id = self._existing_groups.get(key)
+        if existing_id is not None:
+            self.logger.log(
+                f"[Users][Groups] Group {name!r} already exists (id={existing_id}); skipping creation."
+            )
+            return existing_id
+
+        qgid = await self.pools.qs(self.scim.create_group, name)
+        if key:
+            self._existing_groups[key] = qgid
+        self.logger.log(f"[Users][Groups] Created Qase group {name!r} id={qgid}")
+        return qgid
+
     async def migrate_groups_to_qase(self):
         """Create Qase groups via SCIM from Zephyr ``groupSet`` or a single root group (TestRail-style)."""
         self.logger.log("[Users][Groups] SCIM group migration enabled")
+        self._existing_groups = await self._load_existing_qase_groups()
+        self.logger.log(
+            f"[Users][Groups] Found {len(self._existing_groups)} existing group name(s) in Qase"
+        )
         prefix = (self.config.get("groups.name_prefix") or "").strip()
 
         specs = []
@@ -379,11 +436,10 @@ class Users:
                 )
                 continue
             try:
-                qgid = await self.pools.qs(self.scim.create_group, gname)
+                qgid = await self._get_or_create_group(gname)
             except Exception as e:
                 self.logger.log(f"[Users][Groups] create_group failed for {gname!r}: {e!r}", "error")
                 continue
-            self.logger.log(f"[Users][Groups] Created Qase group {gname!r} id={qgid}")
             if not first_set:
                 self.mappings.group_id = qgid
                 first_set = True
@@ -401,7 +457,7 @@ class Users:
         name = (group_name or self.config.get("groups.name") or "Zephyr Migration").strip()
         self.logger.log(f"[Users][Groups] Creating root group {name!r}")
         try:
-            self.mappings.group_id = await self.pools.qs(self.scim.create_group, name)
+            self.mappings.group_id = await self._get_or_create_group(name)
         except Exception as e:
             self.logger.log(f"[Users][Groups] create_group failed: {e!r}", "error")
             return

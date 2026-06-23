@@ -47,6 +47,16 @@ class QaseScimService:
             if len(users) < limit:
                 break
         
+    def get_all_groups(self, limit=100):
+        offset = 0
+        while True:
+            response = self.client.get_groups(limit, offset)
+            groups = response['Resources']
+            yield groups
+            offset += limit
+            if len(groups) < limit:
+                break
+
     def create_group(self, group_name):
         try:
             payload = {

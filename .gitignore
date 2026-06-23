@@ -167,6 +167,15 @@ logs/
 output/
 stats/
 
+# Migration run / timing logs
+*.log
+*.out
+run_timing_*.out
+run.log
+migration.log
+migration_trace*.jsonl
+*.pid
+
 
 # Local credentials (copy from examples/config.example.json)
 /config.json

@@ -175,8 +175,12 @@ class ZephyrEnterpriseApiClient:
                     return self.process_response(response, uri)
                 if response.status_code == 403:
                     raise APIError("Access denied.")
-                if response.status_code == 400:
-                    raise APIError("Invalid data or entity not found.")
+                # Deterministic client errors (any 4xx except 408 Request Timeout
+                # and 429 Rate Limit) won't change on retry — fail fast rather than
+                # burn ``backoff * 2**attempt`` sleeps. (405 on a legacy endpoint
+                # variant stalled the runs phase ~5 min/release.)
+                if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    raise APIError(f"Client error HTTP {response.status_code} (non-retryable) for {uri!r}")
                 time.sleep(bf * (2 ** attempt))
             except (
                 requests.exceptions.Timeout,
@@ -214,8 +218,13 @@ class ZephyrEnterpriseApiClient:
                     return self.process_response(response, uri)
                 if response.status_code == 403:
                     raise APIError('Access denied.')
-                if response.status_code == 400:
-                    raise APIError('Invalid data or entity not found.')
+                # Deterministic client errors (any 4xx except 408 Request Timeout
+                # and 429 Rate Limit) won't change on retry — fail fast instead of
+                # burning ``backoff * 2**attempt`` sleeps. Covers 400/404 (legacy
+                # ``attachment/list``) AND 405 (legacy ``cycle?projectId=…`` variant
+                # that stalled the runs phase ~5 min/release).
+                if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                    raise APIError(f'Client error HTTP {response.status_code} (non-retryable) for {uri!r}')
                 else:
                     time.sleep(bf * (2 ** attempt))
             except (
@@ -277,6 +286,15 @@ class ZephyrEnterpriseApiClient:
                 if response.status_code in (400, 403, 404):
                     raise APIError(
                         f"download HTTP {response.status_code} for {relative_path!r}"
+                    )
+                # A 500 on a binary asset GET means the file handler choked on a
+                # missing/corrupt asset — deterministic, won't recover on retry.
+                # Fast-fail so one broken attachment can't burn max_retries*backoff
+                # (~155s) of sleeps and stall the whole migration. Genuinely
+                # transient gateway errors (502/503/504) still retry below.
+                if response.status_code == 500:
+                    raise APIError(
+                        f"download HTTP 500 (asset unavailable) for {relative_path!r}"
                     )
                 time.sleep(self.backoff_factor * (2 ** attempt))
             except (

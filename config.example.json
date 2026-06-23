@@ -29,5 +29,8 @@
     "projects": {
         "import": [],
         "status": "all"
+    },
+    "migration": {
+        "deduplicate_cases": true
     }
 }
