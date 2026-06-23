@@ -1,0 +1,89 @@
+src/api/zephyr_enterprise.py
+  s_1da31e28c6ff86::t_58b8dbf0bad752 178-183
+  s_1da31e28c6ff86::t_ba1749ce5efcc3 221-227
+  s_1da31e28c6ff86::t_8aa2ca1c37635e 290-298
+config.example.json
+  s_1da31e28c6ff86::t_3cc3d43180912f 32-34
+src/repository/zephyr_enterprise/api.py
+  s_1da31e28c6ff86::t_bb7f5d79c0c581 566-579
+  s_1da31e28c6ff86::t_486d0475e71c4a 697-705,725-726
+  s_1da31e28c6ff86::t_de29bb69a10a61 435-445,451
+CLAUDE.md
+  s_1da31e28c6ff86::t_e1a764d2486179 1-48,80-89,95-112,117-118,136-150,156-157,162-175
+  s_1da31e28c6ff86::t_363eaf187e01a3 119-135
+  s_1da31e28c6ff86::t_cbdfac35bd1297 49-60
+  s_1da31e28c6ff86::t_d60276156818db 68-74
+  s_1da31e28c6ff86::t_9db795569b0152 61-67
+  s_1da31e28c6ff86::t_a4591cadd361af 90-94
+  s_1da31e28c6ff86::t_6a048b5f573e6b 113-116
+  s_1da31e28c6ff86::t_004f633ca404fd 151-155
+  s_1da31e28c6ff86::t_9d2e02df05c3c6 75-79
+  s_1da31e28c6ff86::t_1c2080f6f147ae 158-161
+src/api/qase_scim.py
+  s_1da31e28c6ff86::t_6441f47a1ab4ec 58-60
+scripts/populate_zephyr_real_attachments.py
+  s_1da31e28c6ff86::t_6445e22a8fe3aa 43-118
+  s_1da31e28c6ff86::t_959cff3a0985fa 28-31
+  s_1da31e28c6ff86::t_980a9e7a63c2fb 136
+src/entities/zephyr_enterprise/projects.py
+  s_1da31e28c6ff86::t_cd3a9a0fdcc484 36-37
+  s_1da31e28c6ff86::t_8e28ae549437c3 155-162
+  s_1da31e28c6ff86::t_974369d2f3ddab 71-103
+  s_1da31e28c6ff86::t_2f9b754e3f95d7 27
+src/entities/zephyr_enterprise/cases.py
+  s_1da31e28c6ff86::t_570710ca8b3e6a 662-670
+  s_1da31e28c6ff86::t_e47edf5b43dd3e 245-247,249-250
+  s_1da31e28c6ff86::t_e8ee378df750b8 87
+  s_1da31e28c6ff86::t_e8ecc3d79a3975 145-152,154-155,159,174
+  s_1da31e28c6ff86::t_7f785591797908 1006-1007,1013-1035,1038
+  s_1da31e28c6ff86::t_897f1883dc71cc 106-114,117-123
+.gitignore
+  s_1da31e28c6ff86::t_d305265b42f746 170-178
+src/entities/zephyr_enterprise/users.py
+  s_1da31e28c6ff86::t_b393517e264261 387-390
+  s_1da31e28c6ff86::t_3e12d3818f281f 460
+  s_1da31e28c6ff86::t_1bbd71d0a7057b 97
+  s_1da31e28c6ff86::t_f9aae957b2b215 439
+  s_1da31e28c6ff86::t_d34cd037fa5166 332-383
+src/service/qase.py
+  s_1da31e28c6ff86::t_659aa12bb63ac1 467-510,512-593,601-603,624-644,646-650,652,654
+  s_1da31e28c6ff86::t_0f0868d315a08f 284-293
+  s_1da31e28c6ff86::t_404bcfcd2a2d5c 594-600,604-617,619-621,623
+src/service/qase_scim.py
+  s_1da31e28c6ff86::t_1bb649ca877436 50-59
+scripts/populate_zephyr_test_data.py
+  s_1da31e28c6ff86::t_c332e39889e689 81-93,140-148
+  s_1da31e28c6ff86::t_7294de7a9d9969 233-270
+  s_1da31e28c6ff86::t_d19041171e6b26 272
+  s_1da31e28c6ff86::t_752fbb24ed33d0 232,271,273-290
+  s_1da31e28c6ff86::t_e182b319a85c9e 94-139
+  s_1da31e28c6ff86::t_e7084a0dbaa77b 178,184-188,191,197
+  s_1da31e28c6ff86::t_fdf6b4c853b69d 54-64
+  s_1da31e28c6ff86::t_c90def4c929c45 157-159
+  s_1da31e28c6ff86::t_4fa501bce333cb 1-53,65-80,149-156,160-177,183,190,200-202,204-215,291-294
+  s_1da31e28c6ff86::t_61581fbbf9cfb6 179-182,189
+  s_1da31e28c6ff86::t_c2af55a61c794b 198-199,203
+  s_1da31e28c6ff86::t_1b60e7073dc52c 192-196
+  s_1da31e28c6ff86::t_148c40d5cad788 216-231
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.10",
+  "base_commit_sha": "c63e5af2d6149da28daa129804bc790be788f19d",
+  "prompts": {},
+  "humans": {
+    "h_3d1514d6cddc1e": {
+      "author": "rmontemor-qase"
+    }
+  },
+  "sessions": {
+    "s_1da31e28c6ff86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ca93e94-dd8f-4436-aaad-7a4ea9b5bc2c",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "rmontemor-qase <rmontemor@qase.io>"
+    }
+  }
+}
